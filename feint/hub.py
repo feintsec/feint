@@ -3497,7 +3497,7 @@ def net_bridge(path, kind):
 
 
 STATE_SNAP = os.path.join(config.DATA_DIR, "state.json")
-_SNAP_CONTAINERS = ["SESSIONS", "SWARMS", "C2_HOSTS", "BRUTE", "PORTSTAT", "RELEASED", "NODES",
+_SNAP_CONTAINERS = ["SESSIONS", "SWARMS", "C2_HOSTS", "PORTSTAT", "RELEASED", "NODES",
                     "NETSTAT", "NODE_PPS", "SCAN", "CRED_CANARY", "XCANARY", "DECOY_HITS",
                     "INTRUSIONS", "NETFLOW", "LOADERS", "PKT_FEED", "REQ_WINDOW", "EXPLOITS",
                     "TOOLCALLS", "MCPLOG"]
@@ -3513,10 +3513,16 @@ def _jset(o):
     return str(o)
 
 
+def _keysafe(v):
+    if isinstance(v, dict) and any(not isinstance(k, (str, int, float, bool)) and k is not None for k in v):
+        return {("\x1f".join(str(x) for x in k) if isinstance(k, tuple) else str(k)): vv for k, vv in v.items()}
+    return v
+
+
 def _snap():
     g = globals()
     return {"ts": time.time(),
-            "containers": {k: g[k] for k in _SNAP_CONTAINERS if k in g},
+            "containers": {k: _keysafe(g[k]) for k in _SNAP_CONTAINERS if k in g},
             "counters": {k: g[k] for k in _SNAP_COUNTERS if k in g},
             "sets": {k: list(g[k]) for k in _SNAP_SETS if k in g}}
 
