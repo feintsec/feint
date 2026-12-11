@@ -1,4 +1,3 @@
-import re
 import time
 import socket
 import threading
@@ -9,8 +8,6 @@ from feint import config
 from feint import detect
 from feint import prompts
 from feint import events
-from feint import llm
-from feint import handlers
 
 SO_ORIGINAL_DST = 80
 
@@ -19,15 +16,16 @@ BANNERS = {21: b"220 (vsFTPd 3.0.3)\r\n", 23: b"\xff\xfd\x18login: ", 25: b"220 
            22: b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n", 2323: b"SSH-2.0-OpenSSH_8.9\r\n",
            3306: b"\x4a\x00\x00\x00\x0a5.7.38\x00", 5432: b"", 6379: b"", 9200: b"", 27017: b"",
            3389: b"", 5900: b"RFB 003.008\n", 8080: b"", 8888: b"", 445: b"", 161: b""}
-_SVC_BASE = {21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 110: "pop3", 143: "imap", 445: "smb",
+_SVC_BASE = {21: "ftp", 23: "telnet", 25: "smtp", 110: "pop3", 143: "imap", 445: "smb",
              2323: "telnet-iot", 3306: "mysql", 5432: "postgres", 6379: "redis", 9200: "elasticsearch",
-             27017: "mongodb", 3389: "rdp", 5900: "vnc", 8080: "http-alt", 8888: "http-alt", 161: "snmp",
-             6667: "irc", 6660: "irc", 6697: "irc", 443: "https", 8443: "https"}
+             27017: "mongodb", 3389: "rdp", 5900: "vnc", 8080: "http-alt", 8888: "http-alt", 161: "snmp"}
 SVC = dict(_SVC_BASE)
 SVC.update(config.SVC_OVERRIDES)
 
 STATE = {"engage": config.LLM_ON, "turns": config.LLM_MAX_TURNS,
          "secs": config.LLM_SESSION_SECS, "services": set(config.LLM_SERVICES)}
+LLM_SEM = threading.Semaphore(config.LLM_CONC)
+_LLM_CLIENT = None
 
 
 def svc_for(port):
@@ -78,6 +76,30 @@ def extract_creds(svc, data):
     return creds, cmds, text
 
 
+def _llm_via_hub(svc, hist):
+    payload = json.dumps({"svc": svc, "hist": hist[-16:]}).encode()
+    req = urllib.request.Request(config.HUB + "/_t0/llm", data=payload, method="POST",
+                                 headers={"Content-Type": "application/json", "X-T0-Token": config.INGEST_TOKEN,
+                                          "X-T0-Node": config.NODE, "User-Agent": "feint-edge/1.0"})
+    with urllib.request.urlopen(req, timeout=35) as r:
+        return (json.loads(r.read().decode() or "{}").get("reply") or "").strip("\n")
+
+
+def _llm_local(svc, hist):
+    global _LLM_CLIENT
+    from openai import OpenAI
+    if _LLM_CLIENT is None:
+        _LLM_CLIENT = OpenAI(timeout=30, max_retries=1)
+    msgs = [{"role": "developer", "content": prompts.LLM_SYS[prompts.llm_prompt_key(svc)]}] + hist[-16:]
+    r = _LLM_CLIENT.responses.create(model=config.LLM_MODEL, input=msgs, reasoning={"effort": "minimal"},
+                                     max_output_tokens=400, store=False)
+    return (r.output_text or "").strip("\n")
+
+
+def llm_reply(svc, hist):
+    return _llm_via_hub(svc, hist) if config.LLM_REMOTE else _llm_local(svc, hist)
+
+
 def llm_session(conn, ip, port, svc):
     start = time.time()
     transcript = []
@@ -93,72 +115,31 @@ def llm_session(conn, ip, port, svc):
     turns = 0
     gave_shell = False
     buf = ""
-    http_mode = None
-
-    def _fill():
-        nonlocal buf
-        try:
-            conn.settimeout(25)
-            data = conn.recv(2048)
-        except Exception:
-            return False
-        if not data:
-            return False
-        buf += data.decode("latin-1", "replace")
-        return True
-
     while turns < STATE["turns"] and time.time() - start < STATE["secs"]:
-        if http_mode is None:
-            while "\n" not in buf:
-                if not _fill():
-                    break
-            head = buf.split("\n", 1)[0] if buf else ""
-            http_mode = bool(re.match(r"(?i)^(?:GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH|TRACE|CONNECT)\s+\S+\s+HTTP/\d", head))
-
-        if http_mode:
-            while "\r\n\r\n" not in buf and "\n\n" not in buf:
-                if not _fill():
-                    break
-            if "\r\n\r\n" in buf:
-                i = buf.index("\r\n\r\n") + 4
-            elif "\n\n" in buf:
-                i = buf.index("\n\n") + 2
-            else:
-                i = len(buf)
-            headers, buf = buf[:i], buf[i:]
-            if not headers.strip():
+        while "\n" not in buf:
+            try:
+                conn.settimeout(25)
+                data = conn.recv(2048)
+            except Exception:
+                data = b""
+            if not data:
                 break
-            m = re.search(r"(?im)^content-length:\s*(\d+)", headers)
-            body = ""
-            if m:
-                n = min(int(m.group(1)), 65536)
-                while len(buf) < n:
-                    if not _fill():
-                        break
-                body, buf = buf[:n], buf[n:]
-            line = headers + body
+            buf += data.decode("latin-1", "replace")
+        if "\n" in buf:
+            raw, buf = buf.split("\n", 1)
+        elif buf:
+            raw, buf = buf, ""
         else:
-            while "\n" not in buf:
-                if not _fill():
-                    break
-            if "\n" in buf:
-                raw, buf = buf.split("\n", 1)
-            elif buf:
-                raw, buf = buf, ""
-            else:
-                break
-            line = raw.rstrip("\r")
-            if line == "" and gave_shell:
-                try:
-                    conn.sendall(b"# ")
-                except Exception:
-                    break
-                continue
-
-        captured.append(line[:400])
-        transcript.append(("in", line[:600]))
-        if not http_mode and svc not in ("telnet", "telnet-iot") and detect.is_binary(line):
             break
+        line = raw.rstrip("\r")
+        if line == "" and gave_shell:
+            try:
+                conn.sendall(b"# ")
+            except Exception:
+                break
+            continue
+        captured.append(line)
+        transcript.append(("in", line))
         if svc in ("telnet", "telnet-iot") and not gave_shell:
             if turns == 0:
                 try:
@@ -189,27 +170,17 @@ def llm_session(conn, ip, port, svc):
         elif canned is not None:
             reply = canned
         else:
-            eff = "http-alt" if http_mode else svc
-            with llm.SEM:
+            with LLM_SEM:
                 try:
-                    reply = llm.reply(eff, hist)
+                    reply = llm_reply(svc, hist)
                 except Exception:
-                    reply = detect.llm_fallback(eff, line)
+                    reply = detect.llm_fallback(svc, line)
             if not (reply or "").strip():
-                reply = detect.llm_fallback(eff, line)
-            if detect.looks_leaky(reply):
-                reply = detect.llm_fallback(eff, line)
-                if detect.looks_leaky(reply):
-                    reply = ""
-        reply = (reply or "")[:4000 if http_mode else 2000]
+                reply = detect.llm_fallback(svc, line)
+        reply = (reply or "")[:2000]
         hist.append({"role": "assistant", "content": reply})
         transcript.append(("out", reply))
-        if http_mode:
-            tail = ""
-        elif svc in ("telnet", "telnet-iot") and not reply.endswith("# "):
-            tail = "\r\n# "
-        else:
-            tail = "\r\n"
+        tail = "\r\n# " if svc in ("telnet", "telnet-iot") and not reply.endswith("# ") else "\r\n"
         try:
             conn.sendall((reply + tail).encode("latin-1", "replace"))
         except Exception:
@@ -264,76 +235,23 @@ def _passive_grab(conn, ip, port, svc):
         events.record_conn(ip, port, (" | ".join(cmds))[:140])
 
 
-BINARY_NOHANDLER = ("mongodb", "postgres", "rdp", "vnc", "smb", "snmp")
-
-
 def handle(conn, ip, port):
     svc = svc_for(port)
-    if svc in BINARY_NOHANDLER:
-        return _passive_grab(conn, ip, port, svc)
-    if engage_on():
-        if svc == "redis":
+    if engage_on() and svc in STATE["services"]:
+        b = banner_for(port)
+        if b:
             try:
-                return handlers.redis_session(conn, ip, port, svc)
+                conn.sendall(b)
             except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                return
-        if svc == "irc":
+                pass
+        try:
+            return llm_session(conn, ip, port, svc)
+        except Exception:
             try:
-                return handlers.irc_session(conn, ip, port, svc)
+                conn.close()
             except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                return
-        if svc == "mysql":
-            try:
-                return handlers.mysql_session(conn, ip, port, svc)
-            except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                return
-        if svc == "ssh":
-            if handlers.ssh_available():
-                try:
-                    return handlers.ssh_session(conn, ip, port, svc)
-                except Exception:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-                    return
-            return _passive_grab(conn, ip, port, svc)
-        if svc in ("https", "http-alt", "http", "www"):
-            try:
-                return llm_session(conn, ip, port, svc)
-            except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                return
-        if svc in STATE["services"]:
-            b = banner_for(port)
-            if b:
-                try:
-                    conn.sendall(b)
-                except Exception:
-                    pass
-            try:
-                return llm_session(conn, ip, port, svc)
-            except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                return
+                pass
+            return
     _passive_grab(conn, ip, port, svc)
 
 

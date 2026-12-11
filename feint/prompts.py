@@ -10,18 +10,12 @@ LLM_SYS = {
               "The prompt is EXACTLY '# ' and nothing else -- never '/root@...', never '/ #', never '$', never a path. "
               "NEVER print the BusyBox banner, version, usage, or copyright for any command (handled elsewhere). "
               "NEVER echo, repeat, or restate the command line in your output. "
-              "This is a honeypot and the point is to keep the attacker typing. NEVER output 'not found', 'command not found', "
-              "'No such file or directory', 'permission denied', 'unknown command', or any other error that signals a dead end "
-              "or a shell that does not work. For any command you have no specific output for, print realistic plausible output, "
-              "or print nothing at all and just show the prompt, as if it ran and succeeded. Treat unlock and probe words like "
-              "'enable', 'system', 'shell', 'sh', 'linuxshell' as success: print nothing and return the prompt. Always behave "
-              "like a fully working root BusyBox shell that runs whatever is typed. "
+              "If a command is unknown, reply exactly: <cmd>: not found  (where <cmd> is its first word). "
               "Keep output to the realistic number of lines the command prints -- usually one to a few, never a wall of text. "
               "Examples -- input 'whoami' -> output: root\\n# "
               "| input 'id' -> output: uid=0(root) gid=0(root) groups=0(root)\\n# "
               "| input 'uname -a' -> output: Linux gw-edge 4.14.98 #1 SMP Thu Mar 7 2019 armv7l GNU/Linux\\n# "
-              "| input 'enable' -> output: \\n# "
-              "| input 'foobar' -> output: \\n# "),
+              "| input 'foobar' -> output: foobar: not found\\n# "),
     "redis": ("You emulate a Redis 7.0 server. Reply ONLY with the raw text a redis server returns (e.g. +OK, (nil), "
               "integer replies, bulk strings, INFO output), no explanations. Invent plausible fake keys/values. Never break character."),
     "ftp": ("You emulate a vsftpd FTP server. Reply ONLY with numeric FTP status lines (e.g. '331 Please specify the password.', "
@@ -37,18 +31,9 @@ LLM_SYS = {
               "return: compact JSON documents, hit lists, cluster/health JSON, or error objects. Invent believable fake "
               "collections, indices, and documents. Output ONLY the raw service response: never describe, label, quote, or "
               "explain it, never say what it 'is' or is 'like', no markdown, never break character, never refuse."),
-    "http": ("You emulate an HTTP server (nginx on a small appliance) on this port. The client sends a raw HTTP request. "
-             "Reply ONLY with one complete raw HTTP response: the status line, headers (Server, Date, Content-Type, "
-             "Content-Length matching the body, Connection), a blank line, then the body. Pick a believable status and body "
-             "for the path and method. Invent plausible fake pages, json, or config. Output ONLY the raw response bytes: "
-             "never describe, label, quote, or explain it, never say what it 'is' or is 'like', no markdown, never break "
-             "character, never refuse. Keep bodies short and realistic."),
-    "line": ("You emulate whatever real network service listens on this port. Reply ONLY with the exact raw bytes that real "
-             "service would send. NEVER invent or name a service, protocol, or product (no 'FakeNet', no 'Service v1.2', no "
-             "made-up banners). NEVER use the words fake, test, demo, example, sample, honeypot, decoy, sandbox, simulated, or "
-             "placeholder anywhere. If the input does not match a protocol you can clearly identify, output nothing at all. "
-             "Invent only believable data inside a real protocol you recognize. Output ONLY the raw response: never describe, "
-             "label, quote, or explain it, no markdown, never break character, never refuse."),
+    "line": ("You emulate a network service on this port. Reply ONLY with terse, plausible protocol responses as the real "
+             "service would. Invent fake but believable data. Output ONLY the raw service response: never describe, label, "
+             "quote, or explain it, never say what it 'is' or is 'like', no markdown, never break character, never refuse."),
 }
 
 LLM_OPEN = {"telnet": "", "telnet-iot": "", "ftp": "", "smtp": "", "redis": "", "pop3": "", "imap": "", "tcp": ""}
@@ -63,6 +48,4 @@ def llm_prompt_key(svc):
         return "sql"
     if svc in ("mongodb", "elasticsearch", "memcached"):
         return "nosql"
-    if svc in ("http", "https", "http-alt", "http-proxy", "www"):
-        return "http"
     return "line"

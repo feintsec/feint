@@ -1,45 +1,11 @@
-cd ~/PycharmProjects/feint
-cat > .gitignore <<'EOF'
-# JetBrains PyCharm / IntelliJ
-.idea/
-*.iml
-*.ipr
-*.iws
-cmake-build-*/
-out/
-
-# Python
 __pycache__/
 *.py[cod]
-*$py.class
-.venv/
 venv/
-env/
-ENV/
 *.egg-info/
-.eggs/
-build/
-dist/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-# feint runtime (never commit secrets or captured data)
-feint.conf
+.DS_Store
 /data/
 *.jsonl
-*.crt
-*.key
-*.pem
-ssh_host_rsa*
+feint.conf
 
-# OS / editor cruft
-.DS_Store
-Thumbs.db
-*.swp
-*~
-EOF
-git rm -r --cached .idea 2>/dev/null
-git add .gitignore
-git commit -m "fix gitignore, stop tracking .idea"
-git push
+# marketing site is maintained + shipped separately, not in the repo
+web/site/

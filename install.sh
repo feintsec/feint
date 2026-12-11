@@ -38,16 +38,17 @@ else
 fi
 
 PYBIN="/usr/bin/python3"
-# hub needs openai (llm decoys); edge needs paramiko (ssh decoy on 22). isolate
-# either in a venv so we never fight the system python's packages.
-command -v python3 >/dev/null || { apt-get update && apt-get install -y python3; }
-if [[ "$ROLE" == "hub" ]]; then PKGS="openai"; FEAT="llm decoys"; else PKGS="paramiko"; FEAT="the ssh decoy"; fi
-if python3 -m venv "$DEST/venv" 2>/dev/null; then
-  "$DEST/venv/bin/pip" install --quiet --upgrade pip || true
-  "$DEST/venv/bin/pip" install --quiet $PKGS || echo "   ($PKGS install failed; $FEAT disabled)"
-  PYBIN="$DEST/venv/bin/python3"
-else
-  echo "   (python3-venv missing; run 'apt-get install -y python3-venv' to enable $FEAT)"
+if [[ "$ROLE" == "hub" ]]; then
+  # the hub needs openai only for llm decoys. isolate it in a venv so we never
+  # fight the system python's packages.
+  command -v python3 >/dev/null || { apt-get update && apt-get install -y python3; }
+  if python3 -m venv "$DEST/venv" 2>/dev/null; then
+    "$DEST/venv/bin/pip" install --quiet --upgrade pip || true
+    "$DEST/venv/bin/pip" install --quiet openai || echo "   (openai install failed; llm decoys will fall back to canned)"
+    PYBIN="$DEST/venv/bin/python3"
+  else
+    echo "   (python3-venv missing; run 'apt-get install -y python3-venv' to enable llm decoys)"
+  fi
 fi
 
 UNIT="/etc/systemd/system/feint-$ROLE.service"

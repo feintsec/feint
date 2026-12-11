@@ -2,8 +2,6 @@ import json
 import os
 import re
 import time
-import atexit
-import signal
 from datetime import datetime, timezone
 import socket
 import threading
@@ -16,7 +14,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from feint import config, gen
-from feint.detect import (detect_loader, shell_canned, loader_fake_output, llm_fallback, looks_leaky, is_binary,
+from feint.detect import (detect_loader, shell_canned, loader_fake_output, llm_fallback,
                           DL_RE, URL_RE, FORB_RE, LOADER_SIG, BB_BANNER, BB_APPLETS, PROBE_SHELLS)
 from feint.prompts import LLM_SYS, LLM_OPEN, llm_prompt_key
 COMPANY = config.DECOY_COMPANY
@@ -913,7 +911,7 @@ def snapshot(include_recent=False):
             pickset.update(p["pickers"].keys())
         dsvc = {}
         for e in DECOY_HITS[-400:]:
-            dsvc[e.get("svc", "?")] = dsvc.get(e.get("svc", "?"), 0) + 1
+            dsvc[e["svc"]] = dsvc.get(e["svc"], 0) + 1
         ikind = {}
         for e in INTRUSIONS[-400:]:
             ikind[e["kind"]] = ikind.get(e["kind"], 0) + 1
@@ -981,8 +979,6 @@ def apply_action(kind, ip=None, swarm=None, gauntlet=False):
         nft_block(bip)
     for rip in released:
         nft_unblock(rip)
-    if not HUB:
-        save_state()
 
 
 def ticker():
@@ -990,12 +986,10 @@ def ticker():
     last_saves = 0
     last_tok_flush = 0.0
     last_tok = 0
-    last_state = 0.0
     while True:
         time.sleep(1)
         snap = None
         save_toks = False
-        save_st = False
         with LOCK:
             live = len([s for s in SESSIONS.values() if s["status"] == "live"])
             HIST.append(live); HIST.pop(0)
@@ -1010,15 +1004,10 @@ def ticker():
                 save_toks = True
                 last_tok_flush = now
                 last_tok = LLM_TOK_IN + LLM_TOK_OUT
-            if not HUB and now - last_state > 15:
-                save_st = True
-                last_state = now
         if snap is not None:
             save_canary_reg(snap)
         if save_toks:
             save_llm_toks()
-        if save_st:
-            save_state()
         broadcast({"type": "state", "d": snapshot()})
 
 
@@ -1174,8 +1163,6 @@ def record_loader(ip, port, svc, intel, node=""):
         LOADER_COUNT += 1
         for h in hosts:
             C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
-        if not hosts and ip:
-            C2_HOSTS[ip] = C2_HOSTS.get(ip, 0) + 1
         s = get_session(ip)
         s["sig"].add("malware-loader")
         s["sig"].add("intrusion")
@@ -1469,72 +1456,31 @@ def llm_session(conn, ip, port, svc):
     turns = 0
     gave_shell = False
     buf = ""
-    http_mode = None
-
-    def _fill():
-        nonlocal buf
-        try:
-            conn.settimeout(25)
-            data = conn.recv(2048)
-        except Exception:
-            return False
-        if not data:
-            return False
-        buf += data.decode("latin-1", "replace")
-        return True
-
     while turns < LLM_CFG["turns"] and time.time() - start < LLM_CFG["secs"]:
-        if http_mode is None:
-            while "\n" not in buf:
-                if not _fill():
-                    break
-            head0 = buf.split("\n", 1)[0] if buf else ""
-            http_mode = bool(re.match(r"(?i)^(?:GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH|TRACE|CONNECT)\s+\S+\s+HTTP/\d", head0))
-
-        if http_mode:
-            while "\r\n\r\n" not in buf and "\n\n" not in buf:
-                if not _fill():
-                    break
-            if "\r\n\r\n" in buf:
-                i = buf.index("\r\n\r\n") + 4
-            elif "\n\n" in buf:
-                i = buf.index("\n\n") + 2
-            else:
-                i = len(buf)
-            headers, buf = buf[:i], buf[i:]
-            if not headers.strip():
+        while "\n" not in buf:
+            try:
+                conn.settimeout(25)
+                data = conn.recv(2048)
+            except Exception:
+                data = b""
+            if not data:
                 break
-            m = re.search(r"(?im)^content-length:\s*(\d+)", headers)
-            body = ""
-            if m:
-                n = min(int(m.group(1)), 65536)
-                while len(buf) < n:
-                    if not _fill():
-                        break
-                body, buf = buf[:n], buf[n:]
-            line = headers + body
+            buf += data.decode("latin-1", "replace")
+        if "\n" in buf:
+            raw, buf = buf.split("\n", 1)
+        elif buf:
+            raw, buf = buf, ""
         else:
-            while "\n" not in buf:
-                if not _fill():
-                    break
-            if "\n" in buf:
-                raw, buf = buf.split("\n", 1)
-            elif buf:
-                raw, buf = buf, ""
-            else:
-                break
-            line = raw.rstrip("\r")
-            if line == "" and gave_shell:
-                try:
-                    conn.sendall(b"# ")
-                except Exception:
-                    break
-                continue
-
-        captured.append(line[:400])
-        transcript.append(("in", line[:600]))
-        if not http_mode and svc not in ("telnet", "telnet-iot") and is_binary(line):
             break
+        line = raw.rstrip("\r")
+        if line == "" and gave_shell:
+            try:
+                conn.sendall(b"# ")
+            except Exception:
+                break
+            continue
+        captured.append(line)
+        transcript.append(("in", line))
         check_cred_canary(ip, port, svc, line)
         # fake a telnet login: accept any user/pass, then drop to shell
         if svc in ("telnet", "telnet-iot") and not gave_shell:
@@ -1567,27 +1513,17 @@ def llm_session(conn, ip, port, svc):
         elif canned is not None:
             reply = canned
         else:
-            eff = "http-alt" if http_mode else svc
             with LLM_SEM:
                 try:
-                    reply = llm_reply(eff, hist)
+                    reply = llm_reply(svc, hist)
                 except Exception:
-                    reply = llm_fallback(eff, line)
+                    reply = llm_fallback(svc, line)
             if not (reply or "").strip():
-                reply = llm_fallback(eff, line)
-            if looks_leaky(reply):
-                reply = llm_fallback(eff, line)
-                if looks_leaky(reply):
-                    reply = ""
-        reply = (reply or "")[:4000 if http_mode else 2000]
+                reply = llm_fallback(svc, line)
+        reply = (reply or "")[:2000]
         hist.append({"role": "assistant", "content": reply})
         transcript.append(("out", reply))
-        if http_mode:
-            tail = ""
-        elif svc in ("telnet", "telnet-iot") and not reply.endswith("# "):
-            tail = "\r\n# "
-        else:
-            tail = "\r\n"
+        tail = "\r\n# " if svc in ("telnet", "telnet-iot") and not reply.endswith("# ") else "\r\n"
         try:
             conn.sendall((reply + tail).encode("latin-1", "replace"))
         except Exception:
@@ -3496,140 +3432,6 @@ def net_bridge(path, kind):
                         del NETFLOW[:150]
 
 
-STATE_SNAP = os.path.join(config.DATA_DIR, "state.json")
-_SNAP_CONTAINERS = ["SESSIONS", "SWARMS", "C2_HOSTS", "PORTSTAT", "RELEASED", "NODES",
-                    "NETSTAT", "NODE_PPS", "SCAN", "CRED_CANARY", "XCANARY", "DECOY_HITS",
-                    "INTRUSIONS", "NETFLOW", "LOADERS", "PKT_FEED", "REQ_WINDOW", "EXPLOITS",
-                    "TOOLCALLS", "MCPLOG"]
-_SNAP_COUNTERS = ["LOADER_COUNT", "DECOY_COUNT", "XREUSE_COUNT", "ALERT_COUNT", "CANARY_HITS",
-                  "CANARY_LEAKS", "TOOL_CALLS", "CANARY_SAVES", "CANARY_OUT", "EXPLOIT_COUNT",
-                  "LLM_GENS", "LLM_TOK_IN", "LLM_TOK_OUT", "AUTOQ_HITS", "ASN_RESOLVED"]
-_SNAP_SETS = ["DROP_LIST", "ASN_PENDING"]
-
-
-def _jset(o):
-    if isinstance(o, set):
-        return list(o)
-    return str(o)
-
-
-def _keysafe(v):
-    if isinstance(v, dict) and any(not isinstance(k, (str, int, float, bool)) and k is not None for k in v):
-        return {("\x1f".join(str(x) for x in k) if isinstance(k, tuple) else str(k)): vv for k, vv in v.items()}
-    return v
-
-
-def _snap():
-    g = globals()
-    return {"ts": time.time(),
-            "containers": {k: _keysafe(g[k]) for k in _SNAP_CONTAINERS if k in g},
-            "counters": {k: g[k] for k in _SNAP_COUNTERS if k in g},
-            "sets": {k: list(g[k]) for k in _SNAP_SETS if k in g}}
-
-
-def save_state():
-    if HUB:
-        return
-    try:
-        with LOCK:
-            blob = json.dumps(_snap(), default=_jset)
-        tmp = STATE_SNAP + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(blob)
-        os.replace(tmp, STATE_SNAP)
-    except Exception as e:
-        print("state save failed: %s" % str(e)[:120])
-
-
-def load_state():
-    if HUB:
-        return False
-    try:
-        with open(STATE_SNAP) as f:
-            d = json.load(f)
-    except Exception:
-        return False
-    g = globals()
-    for k, v in (d.get("containers") or {}).items():
-        if k in g and isinstance(v, dict) and isinstance(g[k], dict):
-            g[k].clear()
-            g[k].update(v)
-        elif k in g and isinstance(v, list) and isinstance(g[k], list):
-            g[k][:] = v
-    for k, v in (d.get("counters") or {}).items():
-        g[k] = v
-    for k, v in (d.get("sets") or {}).items():
-        if k in g and isinstance(g[k], set):
-            g[k].clear()
-            g[k].update(v)
-    for s in SESSIONS.values():
-        if isinstance(s, dict):
-            for key in ("sig", "ports"):
-                if isinstance(s.get(key), list):
-                    s[key] = set(s[key])
-            if isinstance(s.get("ssh"), dict) and isinstance(s["ssh"].get("users"), list):
-                s["ssh"]["users"] = set(s["ssh"]["users"])
-    for sc in SCAN.values():
-        if isinstance(sc, dict):
-            for key in ("dports", "dsts"):
-                if isinstance(sc.get(key), list):
-                    sc[key] = set(sc[key])
-    print("restored state: sessions=%d exploits=%d toolcalls=%d decoys=%d loaders=%d intrusions=%d" % (
-        len(SESSIONS), len(EXPLOITS), len(TOOLCALLS), len(DECOY_HITS), len(LOADERS), len(INTRUSIONS)))
-    return True
-
-
-def hydrate():
-    try:
-        with open(LOGFILE) as f:
-            lines = f.readlines()[-8000:]
-    except Exception:
-        return
-
-    def tsnum(e):
-        v = e.get("ts")
-        try:
-            return float(v)
-        except Exception:
-            return 0.0
-
-    buckets = {"decoy": [], "ssh": [], "intrusion": [], "loader": [], "canary": [], "exploit": [], "toolcall": []}
-    for ln in lines:
-        ln = ln.strip()
-        if not ln:
-            continue
-        try:
-            e = json.loads(ln)
-        except Exception:
-            continue
-        k = e.get("kind")
-        if k in buckets:
-            buckets[k].append(e)
-    decoys = sorted(buckets["decoy"][-250:] + buckets["ssh"][-150:], key=tsnum)
-    for e in decoys:
-        e.setdefault("svc", "ssh" if e.get("kind") == "ssh" else "unknown")
-        DECOY_HITS.append(e)
-    for e in buckets["intrusion"][-400:]:
-        INTRUSIONS.append(e)
-    for e in buckets["loader"][-300:]:
-        LOADERS.append(e)
-    for e in buckets["canary"][-200:]:
-        XCANARY.append(e)
-    for e in buckets["exploit"][-200:]:
-        EXPLOITS.append(e)
-    for e in sorted(buckets["toolcall"][-200:], key=tsnum):
-        TOOLCALLS.append(e)
-    global DECOY_COUNT, ALERT_COUNT, LOADER_COUNT, EXPLOIT_COUNT, XREUSE_COUNT, TOOL_CALLS
-    DECOY_COUNT = len(buckets["decoy"]) + len(buckets["ssh"])
-    ALERT_COUNT = len(buckets["intrusion"])
-    LOADER_COUNT = len(buckets["loader"])
-    EXPLOIT_COUNT = len(buckets["exploit"])
-    XREUSE_COUNT = len(buckets["canary"])
-    TOOL_CALLS = len(buckets["toolcall"])
-    print("hydrated feeds from log: decoys=%d intrusions=%d loaders=%d canary=%d exploits=%d toolcalls=%d" % (
-        len(DECOY_HITS), len(INTRUSIONS), len(LOADERS), len(XCANARY), len(EXPLOITS), len(TOOLCALLS)))
-
-
 def main():
     ensure_log()
     load_config()
@@ -3640,11 +3442,6 @@ def main():
     load_intrusion_cfg()
     load_llm_cfg()
     load_llm_toks()
-    if not HUB:
-        if not load_state():
-            hydrate()
-        atexit.register(save_state)
-        signal.signal(signal.SIGTERM, lambda *a: (save_state(), os._exit(0)))
     threading.Thread(target=asn_worker, daemon=True).start()
     threading.Thread(target=ticker, daemon=True).start()
     for p in DECOY_PORTS:
