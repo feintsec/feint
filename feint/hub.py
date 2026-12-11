@@ -3593,7 +3593,7 @@ def hydrate():
         except Exception:
             return 0.0
 
-    buckets = {"decoy": [], "ssh": [], "intrusion": [], "loader": [], "canary": [], "exploit": []}
+    buckets = {"decoy": [], "ssh": [], "intrusion": [], "loader": [], "canary": [], "exploit": [], "toolcall": []}
     for ln in lines:
         ln = ln.strip()
         if not ln:
@@ -3617,8 +3617,17 @@ def hydrate():
         XCANARY.append(e)
     for e in buckets["exploit"][-200:]:
         EXPLOITS.append(e)
-    print("hydrated feeds from log: decoys=%d intrusions=%d loaders=%d canary=%d exploits=%d" % (
-        len(DECOY_HITS), len(INTRUSIONS), len(LOADERS), len(XCANARY), len(EXPLOITS)))
+    for e in sorted(buckets["toolcall"][-200:], key=tsnum):
+        TOOLCALLS.append(e)
+    global DECOY_COUNT, ALERT_COUNT, LOADER_COUNT, EXPLOIT_COUNT, XREUSE_COUNT, TOOL_CALLS
+    DECOY_COUNT = len(buckets["decoy"]) + len(buckets["ssh"])
+    ALERT_COUNT = len(buckets["intrusion"])
+    LOADER_COUNT = len(buckets["loader"])
+    EXPLOIT_COUNT = len(buckets["exploit"])
+    XREUSE_COUNT = len(buckets["canary"])
+    TOOL_CALLS = len(buckets["toolcall"])
+    print("hydrated feeds from log: decoys=%d intrusions=%d loaders=%d canary=%d exploits=%d toolcalls=%d" % (
+        len(DECOY_HITS), len(INTRUSIONS), len(LOADERS), len(XCANARY), len(EXPLOITS), len(TOOLCALLS)))
 
 
 def main():
