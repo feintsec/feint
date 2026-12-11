@@ -1454,7 +1454,7 @@ def _llm_openai(svc, hist):
     if _LLM_CLIENT is None:
         _LLM_CLIENT = OpenAI(timeout=30, max_retries=1)
     msgs = [{"role": "developer", "content": LLM_SYS[llm_prompt_key(svc)]}] + hist[-16:]
-    r = _LLM_CLIENT.responses.create(model=LLM_MODEL, input=msgs, reasoning={"effort": "minimal"},
+    r = _LLM_CLIENT.responses.create(model=LLM_MODEL, input=msgs, reasoning={"effort": "low"},
                                      max_output_tokens=400, store=False)
     global LLM_TOK_IN, LLM_TOK_OUT
     u = getattr(r, "usage", None)

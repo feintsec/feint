@@ -24,7 +24,7 @@ def _local(svc, hist):
     if _CLIENT is None:
         _CLIENT = OpenAI(timeout=30, max_retries=1)
     msgs = [{"role": "developer", "content": prompts.LLM_SYS[prompts.llm_prompt_key(svc)]}] + hist[-16:]
-    r = _CLIENT.responses.create(model=config.LLM_MODEL, input=msgs, reasoning={"effort": "minimal"},
+    r = _CLIENT.responses.create(model=config.LLM_MODEL, input=msgs, reasoning={"effort": "low"},
                                  max_output_tokens=400, store=False)
     return (r.output_text or "").strip("\n")
 

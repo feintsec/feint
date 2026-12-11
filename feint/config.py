@@ -101,7 +101,7 @@ LLM_TOK_FILE = get("FEINT_LLM_TOKS", "", "T0_LLM_TOKS") or os.path.join(_logdir,
 
 # llm decoys
 LLM_ON = flag("FEINT_LLM", "0", "T0_LLM")
-LLM_MODEL = get("FEINT_LLM_MODEL", "gpt-5-nano", "OPENAI_MODEL")
+LLM_MODEL = get("FEINT_LLM_MODEL", "gpt-6-luna", "OPENAI_MODEL")
 LLM_MAX_TURNS = intval("FEINT_LLM_TURNS", 14, "T0_LLM_TURNS")
 LLM_SESSION_SECS = intval("FEINT_LLM_SECS", 150, "T0_LLM_SECS")
 LLM_CONC = intval("FEINT_LLM_CONCURRENCY", 4, "T0_LLM_CONCURRENCY")
