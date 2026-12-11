@@ -3703,6 +3703,12 @@ def hydrate():
         INTRUSIONS.append(e)
     for e in buckets["loader"][-300:]:
         LOADERS.append(e)
+        hs = e.get("hosts") or []
+        if hs:
+            for h in hs:
+                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
+        elif e.get("ip"):
+            C2_HOSTS[e["ip"]] = C2_HOSTS.get(e["ip"], 0) + 1
     for e in buckets["canary"][-200:]:
         XCANARY.append(e)
     for e in buckets["exploit"][-200:]:
