@@ -1,0 +1,20 @@
+[Unit]
+Description=feint hub (deception grid controller + console)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/feint
+ExecStart=/usr/bin/python3 -u -m feint.hub
+Environment=PYTHONPATH=/opt/feint
+Environment=FEINT_CONF=/etc/feint/feint.conf
+Environment=FEINT_ROLE=hub
+EnvironmentFile=-/etc/feint/feint.conf
+Restart=always
+RestartSec=3
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=false
+
+[Install]
+WantedBy=multi-user.target
