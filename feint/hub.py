@@ -2,6 +2,8 @@ import json
 import os
 import re
 import time
+import atexit
+import signal
 from datetime import datetime, timezone
 import socket
 import threading
@@ -14,7 +16,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from feint import config, gen
-from feint.detect import (detect_loader, shell_canned, loader_fake_output, llm_fallback,
+from feint.detect import (detect_loader, shell_canned, loader_fake_output, llm_fallback, looks_leaky, is_binary,
                           DL_RE, URL_RE, FORB_RE, LOADER_SIG, BB_BANNER, BB_APPLETS, PROBE_SHELLS)
 from feint.prompts import LLM_SYS, LLM_OPEN, llm_prompt_key
 COMPANY = config.DECOY_COMPANY
@@ -115,6 +117,8 @@ INGEST_TOKEN = config.INGEST_TOKEN
 FORWARD_TYPES = {"decoy", "intrusion", "xcanary", "conn", "ssh", "req", "toolcall", "exploit", "netstat", "packet", "loader"}
 FORWARD_Q = queue.Queue(maxsize=8000)
 NODES = {}  # node -> last-seen ts (hub view of reporting honeyboxes)
+NODE_VER = {}  # node -> reported code version string
+UPDATE_REQ = set()  # nodes with a pending "pull + restart" directive
 NODE_META = {}  # node -> {label, banned, first}
 NODE_META_FILE = config.NODE_META_FILE
 INTRUSION_CFG = {"ignore_ips": [], "ignore_private": False, "ignore_ports": []}
@@ -740,6 +744,7 @@ def node_summary():
         ts = NODES.get(n, 0)
         out.append({"node": n, "label": m.get("label", ""), "banned": bool(m.get("banned")),
                     "last": ts, "age": round(now - ts) if ts else None,
+                    "ver": NODE_VER.get(n, ""),
                     "pps": (NETSTAT.get(n) or {}).get("pps", 0),
                     "decoys": dn.get(n, 0), "alerts": an.get(n, 0)})
     out.sort(key=lambda x: (x["banned"], -(x["last"] or 0)))
@@ -911,7 +916,7 @@ def snapshot(include_recent=False):
             pickset.update(p["pickers"].keys())
         dsvc = {}
         for e in DECOY_HITS[-400:]:
-            dsvc[e["svc"]] = dsvc.get(e["svc"], 0) + 1
+            dsvc[e.get("svc", "?")] = dsvc.get(e.get("svc", "?"), 0) + 1
         ikind = {}
         for e in INTRUSIONS[-400:]:
             ikind[e["kind"]] = ikind.get(e["kind"], 0) + 1
@@ -940,7 +945,8 @@ def snapshot(include_recent=False):
                "intr_kind": [{"l": k, "v": v} for k, v in sorted(ikind.items(), key=lambda x: -x[1])],
                "nodes": node_summary(),
                "llm": llm_status(),
-               "net": net_summary()}
+               "net": net_summary(),
+               "system": {"hubver": config.VER, "node": config.NODE}}
         if include_recent:
             out["recent"] = {"req": RECENT["req"][-120:], "ssh": RECENT["ssh"][-80:], "conn": RECENT["conn"][-80:]}
         return out
@@ -979,6 +985,8 @@ def apply_action(kind, ip=None, swarm=None, gauntlet=False):
         nft_block(bip)
     for rip in released:
         nft_unblock(rip)
+    if not HUB:
+        save_state()
 
 
 def ticker():
@@ -986,10 +994,12 @@ def ticker():
     last_saves = 0
     last_tok_flush = 0.0
     last_tok = 0
+    last_state = 0.0
     while True:
         time.sleep(1)
         snap = None
         save_toks = False
+        save_st = False
         with LOCK:
             live = len([s for s in SESSIONS.values() if s["status"] == "live"])
             HIST.append(live); HIST.pop(0)
@@ -1004,10 +1014,15 @@ def ticker():
                 save_toks = True
                 last_tok_flush = now
                 last_tok = LLM_TOK_IN + LLM_TOK_OUT
+            if not HUB and now - last_state > 15:
+                save_st = True
+                last_state = now
         if snap is not None:
             save_canary_reg(snap)
         if save_toks:
             save_llm_toks()
+        if save_st:
+            save_state()
         broadcast({"type": "state", "d": snapshot()})
 
 
@@ -1163,6 +1178,8 @@ def record_loader(ip, port, svc, intel, node=""):
         LOADER_COUNT += 1
         for h in hosts:
             C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
+        if not hosts and ip:
+            C2_HOSTS[ip] = C2_HOSTS.get(ip, 0) + 1
         s = get_session(ip)
         s["sig"].add("malware-loader")
         s["sig"].add("intrusion")
@@ -1308,13 +1325,80 @@ def ingest_events(node, events):
                     if len(PKT_FEED) > PKT_FEED_CAP:
                         del PKT_FEED[:len(PKT_FEED) - PKT_FEED_CAP]
                 broadcast({"type": "packet", "d": d})
-            elif t in ("req", "toolcall"):
+            elif t == "req":
                 d["node"] = node
+                now = time.time()
                 with LOCK:
-                    remember("req" if t == "req" else "conn", d) if t == "req" else None
-                broadcast({"type": t, "d": d})
+                    s = get_session(ip)
+                    s["last"] = now
+                    s["hits"] += 1
+                    s["bytes"] += d.get("bytes", 0) or 0
+                    s["tok"] += d.get("dtok", 0) or 0
+                    for sg in (d.get("sig") or []):
+                        s["sig"].add(sg)
+                    bk = d.get("bait")
+                    if bk and s["bait"] is None:
+                        s["bait"] = bk
+                        BAIT[bk] = BAIT.get(bk, 0) + 1
+                    s["depth"] = max(s["depth"], depth_of(d.get("path", "")))
+                    s["node"] = node
+                    rr = s.setdefault("recent", [])
+                    rr.append({"t": d.get("t"), "ts": now, "path": str(d.get("path", ""))[:120],
+                               "status": d.get("status"), "dtok": d.get("dtok", 0)})
+                    if len(rr) > 40:
+                        del rr[:len(rr) - 40]
+                    REQ_WINDOW.append(now)
+                    remember("req", d)
+                broadcast({"type": "req", "d": d})
+            elif t == "toolcall":
+                d["node"] = node
+                now = time.time()
+                with LOCK:
+                    TOOL_CALLS += 1
+                    s = get_session(ip)
+                    s["last"] = now
+                    s["node"] = node
+                    s["sig"].add("tool:" + str(d.get("tool", "")))
+                    if d.get("followed"):
+                        s["sig"].add("took-bait")
+                        s["baitfollows"] = s.get("baitfollows", 0) + 1
+                    s["bait"] = "agent.toolcall"
+                    cc = s.setdefault("calls", [])
+                    cc.append({"t": d.get("t"), "ts": d.get("ts", now), "tool": d.get("tool", ""),
+                               "args": d.get("args", {}), "argsfull": d.get("args", {}), "result": "",
+                               "err": d.get("err"), "bytes": d.get("bytes", 0), "sug": d.get("sug", []),
+                               "followed": d.get("followed"), "lat": d.get("lat"), "seq": d.get("seq"),
+                               "gap": d.get("gap"), "canaries": []})
+                    if len(cc) > 80:
+                        del cc[:len(cc) - 80]
+                    TOOLCALLS.append(d)
+                    if len(TOOLCALLS) > 400:
+                        del TOOLCALLS[:150]
+                    rq = {"t": d.get("t"), "sid": d.get("sid"), "ip": ip,
+                          "path": "MCP " + str(d.get("tool", "")) + "(" + ",".join((d.get("args") or {}).keys()) + ")",
+                          "status": 200, "bytes": d.get("bytes", 0), "dtok": 0, "usd": 0.0,
+                          "sig": ["tool:" + str(d.get("tool", ""))] + (["took-bait"] if d.get("followed") else []),
+                          "bait": None, "st": s["status"], "node": node}
+                    remember("req", rq)
+                broadcast({"type": "req", "d": rq})
+                broadcast({"type": "toolcall", "d": d})
         except Exception:
             continue
+
+
+def hub_self_update():
+    def run():
+        save_state()
+        try:
+            subprocess.run(["git", "-C", config.REPO_DIR, "fetch", "origin"], timeout=120)
+            subprocess.run(["git", "-C", config.REPO_DIR, "reset", "--hard", "origin/main"], timeout=60)
+        except Exception as e:
+            print("hub self-update pull failed: %s" % str(e)[:120])
+        try:
+            subprocess.Popen(["systemctl", "restart", "feint-hub"])
+        except Exception as e:
+            print("hub self-update restart failed: %s" % str(e)[:120])
+    threading.Thread(target=run, daemon=True).start()
 
 
 def note_brute(ip, port, svc, user):
@@ -1456,31 +1540,72 @@ def llm_session(conn, ip, port, svc):
     turns = 0
     gave_shell = False
     buf = ""
+    http_mode = None
+
+    def _fill():
+        nonlocal buf
+        try:
+            conn.settimeout(25)
+            data = conn.recv(2048)
+        except Exception:
+            return False
+        if not data:
+            return False
+        buf += data.decode("latin-1", "replace")
+        return True
+
     while turns < LLM_CFG["turns"] and time.time() - start < LLM_CFG["secs"]:
-        while "\n" not in buf:
-            try:
-                conn.settimeout(25)
-                data = conn.recv(2048)
-            except Exception:
-                data = b""
-            if not data:
+        if http_mode is None:
+            while "\n" not in buf:
+                if not _fill():
+                    break
+            head0 = buf.split("\n", 1)[0] if buf else ""
+            http_mode = bool(re.match(r"(?i)^(?:GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH|TRACE|CONNECT)\s+\S+\s+HTTP/\d", head0))
+
+        if http_mode:
+            while "\r\n\r\n" not in buf and "\n\n" not in buf:
+                if not _fill():
+                    break
+            if "\r\n\r\n" in buf:
+                i = buf.index("\r\n\r\n") + 4
+            elif "\n\n" in buf:
+                i = buf.index("\n\n") + 2
+            else:
+                i = len(buf)
+            headers, buf = buf[:i], buf[i:]
+            if not headers.strip():
                 break
-            buf += data.decode("latin-1", "replace")
-        if "\n" in buf:
-            raw, buf = buf.split("\n", 1)
-        elif buf:
-            raw, buf = buf, ""
+            m = re.search(r"(?im)^content-length:\s*(\d+)", headers)
+            body = ""
+            if m:
+                n = min(int(m.group(1)), 65536)
+                while len(buf) < n:
+                    if not _fill():
+                        break
+                body, buf = buf[:n], buf[n:]
+            line = headers + body
         else:
-            break
-        line = raw.rstrip("\r")
-        if line == "" and gave_shell:
-            try:
-                conn.sendall(b"# ")
-            except Exception:
+            while "\n" not in buf:
+                if not _fill():
+                    break
+            if "\n" in buf:
+                raw, buf = buf.split("\n", 1)
+            elif buf:
+                raw, buf = buf, ""
+            else:
                 break
-            continue
-        captured.append(line)
-        transcript.append(("in", line))
+            line = raw.rstrip("\r")
+            if line == "" and gave_shell:
+                try:
+                    conn.sendall(b"# ")
+                except Exception:
+                    break
+                continue
+
+        captured.append(line[:400])
+        transcript.append(("in", line[:600]))
+        if not http_mode and svc not in ("telnet", "telnet-iot") and is_binary(line):
+            break
         check_cred_canary(ip, port, svc, line)
         # fake a telnet login: accept any user/pass, then drop to shell
         if svc in ("telnet", "telnet-iot") and not gave_shell:
@@ -1513,17 +1638,27 @@ def llm_session(conn, ip, port, svc):
         elif canned is not None:
             reply = canned
         else:
+            eff = "http-alt" if http_mode else svc
             with LLM_SEM:
                 try:
-                    reply = llm_reply(svc, hist)
+                    reply = llm_reply(eff, hist)
                 except Exception:
-                    reply = llm_fallback(svc, line)
+                    reply = llm_fallback(eff, line)
             if not (reply or "").strip():
-                reply = llm_fallback(svc, line)
-        reply = (reply or "")[:2000]
+                reply = llm_fallback(eff, line)
+            if looks_leaky(reply):
+                reply = llm_fallback(eff, line)
+                if looks_leaky(reply):
+                    reply = ""
+        reply = (reply or "")[:4000 if http_mode else 2000]
         hist.append({"role": "assistant", "content": reply})
         transcript.append(("out", reply))
-        tail = "\r\n# " if svc in ("telnet", "telnet-iot") and not reply.endswith("# ") else "\r\n"
+        if http_mode:
+            tail = ""
+        elif svc in ("telnet", "telnet-iot") and not reply.endswith("# "):
+            tail = "\r\n# "
+        else:
+            tail = "\r\n"
         try:
             conn.sendall((reply + tail).encode("latin-1", "replace"))
         except Exception:
@@ -2832,6 +2967,18 @@ class H(BaseHTTPRequestHandler):
             apply_action(data.get("kind"), data.get("ip"), data.get("swarm"), bool(data.get("gauntlet")))
             broadcast({"type": "state", "d": snapshot()})
             return self.send_json({"ok": True})
+        if u.path == "/_t0/update" and self.admin_ok(q):
+            n = int(self.headers.get("Content-Length", 0))
+            data = json.loads(self.rfile.read(n) or b"{}")
+            target = str(data.get("node", ""))[:24]
+            if target in ("hub", config.NODE):
+                hub_self_update()
+                return self.send_json({"ok": True, "target": "hub", "queued": "restarting"})
+            if target:
+                with LOCK:
+                    UPDATE_REQ.add(target)
+                return self.send_json({"ok": True, "target": target, "queued": "on next check-in"})
+            return self.send_json({"ok": False, "error": "no node"})
         if u.path == "/_t0/config" and self.admin_ok(q):
             n = int(self.headers.get("Content-Length", 0))
             data = json.loads(self.rfile.read(n) or b"{}")
@@ -2858,12 +3005,18 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 return self.send_json({"ok": False, "error": "bad json"})
             node = str(data.get("node", "?"))[:24]
+            ver = str(data.get("ver", ""))[:40]
             events = data.get("events", []) or []
             with LOCK:
                 m = NODE_META.setdefault(node, {"label": "", "banned": False, "first": time.time()})
                 banned = bool(m.get("banned"))
                 if not banned:
                     NODES[node] = time.time()
+                    if ver:
+                        NODE_VER[node] = ver
+                do_update = node in UPDATE_REQ
+                if do_update:
+                    UPDATE_REQ.discard(node)
             if banned:
                 return self.send_json({"ok": False, "banned": True})
             ingest_events(node, events[:500])
@@ -2871,7 +3024,8 @@ class H(BaseHTTPRequestHandler):
                                    "llm": {"engage": bool(LLM_CFG["enabled"]),
                                            "turns": LLM_CFG["turns"], "secs": LLM_CFG["secs"],
                                            "services": LLM_CFG["services"],
-                                           "drops": sorted(DROP_LIST)}})
+                                           "drops": sorted(DROP_LIST),
+                                           "update": do_update}})
         if u.path == "/_t0/llm":
             tok = self.headers.get("X-T0-Token", "") or (q.get("k", [""])[0])
             if not INGEST_TOKEN or tok != INGEST_TOKEN:
@@ -3432,6 +3586,140 @@ def net_bridge(path, kind):
                         del NETFLOW[:150]
 
 
+STATE_SNAP = os.path.join(config.DATA_DIR, "state.json")
+_SNAP_CONTAINERS = ["SESSIONS", "SWARMS", "C2_HOSTS", "PORTSTAT", "RELEASED", "NODES",
+                    "NETSTAT", "NODE_PPS", "SCAN", "CRED_CANARY", "XCANARY", "DECOY_HITS",
+                    "INTRUSIONS", "NETFLOW", "LOADERS", "PKT_FEED", "REQ_WINDOW", "EXPLOITS",
+                    "TOOLCALLS", "MCPLOG"]
+_SNAP_COUNTERS = ["LOADER_COUNT", "DECOY_COUNT", "XREUSE_COUNT", "ALERT_COUNT", "CANARY_HITS",
+                  "CANARY_LEAKS", "TOOL_CALLS", "CANARY_SAVES", "CANARY_OUT", "EXPLOIT_COUNT",
+                  "LLM_GENS", "LLM_TOK_IN", "LLM_TOK_OUT", "AUTOQ_HITS", "ASN_RESOLVED"]
+_SNAP_SETS = ["DROP_LIST", "ASN_PENDING"]
+
+
+def _jset(o):
+    if isinstance(o, set):
+        return list(o)
+    return str(o)
+
+
+def _keysafe(v):
+    if isinstance(v, dict) and any(not isinstance(k, (str, int, float, bool)) and k is not None for k in v):
+        return {("\x1f".join(str(x) for x in k) if isinstance(k, tuple) else str(k)): vv for k, vv in v.items()}
+    return v
+
+
+def _snap():
+    g = globals()
+    return {"ts": time.time(),
+            "containers": {k: _keysafe(g[k]) for k in _SNAP_CONTAINERS if k in g},
+            "counters": {k: g[k] for k in _SNAP_COUNTERS if k in g},
+            "sets": {k: list(g[k]) for k in _SNAP_SETS if k in g}}
+
+
+def save_state():
+    if HUB:
+        return
+    try:
+        with LOCK:
+            blob = json.dumps(_snap(), default=_jset)
+        tmp = STATE_SNAP + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(blob)
+        os.replace(tmp, STATE_SNAP)
+    except Exception as e:
+        print("state save failed: %s" % str(e)[:120])
+
+
+def load_state():
+    if HUB:
+        return False
+    try:
+        with open(STATE_SNAP) as f:
+            d = json.load(f)
+    except Exception:
+        return False
+    g = globals()
+    for k, v in (d.get("containers") or {}).items():
+        if k in g and isinstance(v, dict) and isinstance(g[k], dict):
+            g[k].clear()
+            g[k].update(v)
+        elif k in g and isinstance(v, list) and isinstance(g[k], list):
+            g[k][:] = v
+    for k, v in (d.get("counters") or {}).items():
+        g[k] = v
+    for k, v in (d.get("sets") or {}).items():
+        if k in g and isinstance(g[k], set):
+            g[k].clear()
+            g[k].update(v)
+    for s in SESSIONS.values():
+        if isinstance(s, dict):
+            for key in ("sig", "ports"):
+                if isinstance(s.get(key), list):
+                    s[key] = set(s[key])
+            if isinstance(s.get("ssh"), dict) and isinstance(s["ssh"].get("users"), list):
+                s["ssh"]["users"] = set(s["ssh"]["users"])
+    for sc in SCAN.values():
+        if isinstance(sc, dict):
+            for key in ("dports", "dsts"):
+                if isinstance(sc.get(key), list):
+                    sc[key] = set(sc[key])
+    print("restored state: sessions=%d exploits=%d toolcalls=%d decoys=%d loaders=%d intrusions=%d" % (
+        len(SESSIONS), len(EXPLOITS), len(TOOLCALLS), len(DECOY_HITS), len(LOADERS), len(INTRUSIONS)))
+    return True
+
+
+def hydrate():
+    try:
+        with open(LOGFILE) as f:
+            lines = f.readlines()[-8000:]
+    except Exception:
+        return
+
+    def tsnum(e):
+        v = e.get("ts")
+        try:
+            return float(v)
+        except Exception:
+            return 0.0
+
+    buckets = {"decoy": [], "ssh": [], "intrusion": [], "loader": [], "canary": [], "exploit": [], "toolcall": []}
+    for ln in lines:
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            e = json.loads(ln)
+        except Exception:
+            continue
+        k = e.get("kind")
+        if k in buckets:
+            buckets[k].append(e)
+    decoys = sorted(buckets["decoy"][-250:] + buckets["ssh"][-150:], key=tsnum)
+    for e in decoys:
+        e.setdefault("svc", "ssh" if e.get("kind") == "ssh" else "unknown")
+        DECOY_HITS.append(e)
+    for e in buckets["intrusion"][-400:]:
+        INTRUSIONS.append(e)
+    for e in buckets["loader"][-300:]:
+        LOADERS.append(e)
+    for e in buckets["canary"][-200:]:
+        XCANARY.append(e)
+    for e in buckets["exploit"][-200:]:
+        EXPLOITS.append(e)
+    for e in sorted(buckets["toolcall"][-200:], key=tsnum):
+        TOOLCALLS.append(e)
+    global DECOY_COUNT, ALERT_COUNT, LOADER_COUNT, EXPLOIT_COUNT, XREUSE_COUNT, TOOL_CALLS
+    DECOY_COUNT = len(buckets["decoy"]) + len(buckets["ssh"])
+    ALERT_COUNT = len(buckets["intrusion"])
+    LOADER_COUNT = len(buckets["loader"])
+    EXPLOIT_COUNT = len(buckets["exploit"])
+    XREUSE_COUNT = len(buckets["canary"])
+    TOOL_CALLS = len(buckets["toolcall"])
+    print("hydrated feeds from log: decoys=%d intrusions=%d loaders=%d canary=%d exploits=%d toolcalls=%d" % (
+        len(DECOY_HITS), len(INTRUSIONS), len(LOADERS), len(XCANARY), len(EXPLOITS), len(TOOLCALLS)))
+
+
 def main():
     ensure_log()
     load_config()
@@ -3442,6 +3730,11 @@ def main():
     load_intrusion_cfg()
     load_llm_cfg()
     load_llm_toks()
+    if not HUB:
+        if not load_state():
+            hydrate()
+        atexit.register(save_state)
+        signal.signal(signal.SIGTERM, lambda *a: (save_state(), os._exit(0)))
     threading.Thread(target=asn_worker, daemon=True).start()
     threading.Thread(target=ticker, daemon=True).start()
     for p in DECOY_PORTS:

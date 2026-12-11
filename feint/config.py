@@ -52,8 +52,25 @@ TOKEN = get("FEINT_TOKEN", "", "T0_TOKEN") or hashlib.sha1(os.urandom(16)).hexdi
 INGEST_TOKEN = get("FEINT_INGEST_TOKEN", "", "T0_INGEST_TOKEN") or TOKEN
 HUB = get("FEINT_HUB", "", "T0_HUB").rstrip("/")
 
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def git_rev():
+    import subprocess
+    try:
+        rev = subprocess.run(["git", "-C", REPO_DIR, "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        when = subprocess.run(["git", "-C", REPO_DIR, "log", "-1", "--format=%cd", "--date=format:%Y-%m-%d %H:%M"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+        return ("%s %s" % (rev, when)).strip() if rev else "unknown"
+    except Exception:
+        return "unknown"
+
+
+VER = git_rev()
+
 PORT = intval("FEINT_PORT", 80, "T0_PORT")
-DECOY_PORTS = ports("FEINT_DECOY_PORTS", "21,23,25,110,143,2323,3306,5432,6379,9200,27017,3389,8080,8888", "T0_DECOY_PORTS")
+DECOY_PORTS = ports("FEINT_DECOY_PORTS", "21,23,25,110,143,2323,3306,5432,6379,6667,9200,27017,3389,8080,8888", "T0_DECOY_PORTS")
 DNS_PORT = intval("FEINT_DNS_PORT", 53, "T0_DNS_PORT")
 SNIFF = flag("FEINT_SNIFF", "1", "T0_SNIFF")
 TARPIT = flag("FEINT_TARPIT", "1", "T0_TARPIT")
@@ -123,6 +140,12 @@ def _svc_overrides():
 
 
 SVC_OVERRIDES = _svc_overrides()
+
+# tls termination: these ports get an ssl-wrapped listener (self-signed cert),
+# and the decrypted stream (usually http) is handled normally.
+TLS_PORTS = ports("FEINT_TLS_PORTS", "443,8443", "T0_TLS_PORTS")
+CERT_FILE = get("FEINT_CERT", "", "T0_CERT") or (DATA_DIR + "/feint.crt")
+KEY_FILE = get("FEINT_KEY", "", "T0_KEY") or (DATA_DIR + "/feint.key")
 
 # decoy connection strings handed to attackers point at these reachable decoy hosts
 LURE_HOSTS = [h.strip() for h in get("FEINT_LURE_HOSTS", "", "T0_LURE_HOSTS").split(",") if h.strip()]

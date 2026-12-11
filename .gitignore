@@ -1,11 +1,48 @@
+# JetBrains PyCharm / IntelliJ
+.idea/
+*.iml
+*.ipr
+*.iws
+cmake-build-*/
+out/
+# PyCharm user-specific files (if .idea is ever partially tracked)
+.idea/**/workspace.xml
+.idea/**/tasks.xml
+.idea/**/usage.statistics.xml
+.idea/**/dictionaries
+.idea/**/shelf
+.idea/**/dataSources/
+.idea/**/dataSources.ids
+.idea/**/dynamic.xml
+.idea/**/uiDesigner.xml
+
+# Python
 __pycache__/
 *.py[cod]
+*$py.class
+.venv/
 venv/
+env/
+ENV/
 *.egg-info/
-.DS_Store
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# feint runtime (never commit secrets or captured data)
+feint.conf
 /data/
 *.jsonl
-feint.conf
+*.crt
+*.key
+*.pem
+ssh_host_rsa*
 
-# marketing site is maintained + shipped separately, not in the repo
-web/site/
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+*~

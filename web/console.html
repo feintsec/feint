@@ -161,6 +161,7 @@ input,select{background:var(--panel2);border:1px solid var(--line);color:var(--i
       <div class="chips" id="topchips"></div>
       <span class="chip" id="clk" style="min-width:4.4rem;text-align:center"></span>
       <button class="aqbtn" id="aqbtn" onclick="openAq()">auto-q: off</button>
+      <button class="aqbtn" id="sysbtn" onclick="openSys()">system</button>
     </div>
     <div class="view" id="view"></div>
   </main>
@@ -201,6 +202,13 @@ input,select{background:var(--panel2);border:1px solid var(--line);color:var(--i
   <label style="margin-top:.55rem;color:var(--mute);font-size:.72rem">engaged services <span style="color:var(--dim)">(which decoys the llm handles · pushed to every edge)</span></label>
   <div id="l-svcs" style="display:grid;grid-template-columns:1fr 1fr;gap:.1rem .7rem;margin-top:.25rem"></div>
   <div style="display:flex;gap:.5rem;margin-top:.8rem"><button class="btn g" onclick="saveLlmCfg()">save</button><button class="btn" onclick="document.getElementById('lmodal').classList.remove('on')">cancel</button></div>
+</div></div>
+<div class="modal" id="sysmodal"><div class="bx" style="width:min(640px,94vw)">
+  <div style="font-weight:700;margin-bottom:.3rem">system</div>
+  <div style="font-size:.76rem;color:var(--mute);margin-bottom:.5rem">code version on the hub and every reporting edge. update pulls origin/main and restarts that box. an edge applies on its next check-in (within ~15s); the hub restarts right away.</div>
+  <div id="sys-body"></div>
+  <div id="sys-note" style="font-size:.76rem;color:var(--teal);margin-top:.5rem;min-height:1rem"></div>
+  <div style="display:flex;gap:.5rem;margin-top:.6rem"><button class="btn" onclick="document.getElementById('sysmodal').classList.remove('on')">close</button></div>
 </div></div>
 
 <script>
@@ -611,6 +619,20 @@ function saveLlmCfg(){const svcs=[...document.querySelectorAll(".l-svc:checked")
   fetch("/_t0/llm_config?k="+encodeURIComponent(K),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:$("l-en").checked,turns:parseInt($("l-turns").value||14,10),secs:parseInt($("l-secs").value||150,10),services:svcs})}).then(()=>renderNow()).catch(()=>{});$("lmodal").classList.remove("on")}
 
 /* ---- theme ---- */
+function fmtage(n){if(n==null)return'<span style="color:var(--dim)">never</span>';if(n<60)return n+'s ago';if(n<3600)return Math.floor(n/60)+'m ago';return Math.floor(n/3600)+'h ago'}
+function renderSys(){
+  const sys=S.system||{},nodes=S.nodes||[];
+  const hubrow=`<tr><td><b>hub</b>${sys.node?` <span class=m>${esc(sys.node)}</span>`:''}</td><td style="font-family:ui-monospace,monospace;font-size:.76rem">${esc(sys.hubver||'unknown')}</td><td>live</td><td class=r><button class="btn b" onclick="updateNode('hub')">update + restart</button></td></tr>`;
+  const rows=nodes.map(n=>`<tr><td>${esc(n.node)}${n.label?` <span class=m>${esc(n.label)}</span>`:''}${n.banned?' <span class="tag" style="color:var(--coral)">banned</span>':''}</td><td style="font-family:ui-monospace,monospace;font-size:.76rem">${n.ver?esc(n.ver):'<span style="color:var(--dim)">unknown</span>'}</td><td>${fmtage(n.age)}</td><td class=r><button class="btn" onclick="updateNode('${esc(n.node)}')">update + restart</button></td></tr>`).join("");
+  $("sys-body").innerHTML=`<table><thead><tr><th>node</th><th>version</th><th>last check-in</th><th class=r>action</th></tr></thead><tbody>${hubrow}${rows||'<tr><td colspan=4 class=empty>no edges reporting yet</td></tr>'}</tbody></table>`;
+}
+function openSys(){$("sys-note").textContent="";renderSys();$("sysmodal").classList.add("on")}
+function updateNode(node){
+  const msg=node==="hub"?"update the hub and restart it now?":("tell "+node+" to pull and restart on its next check-in?");
+  if(!confirm(msg))return;
+  $("sys-note").textContent=node+": sending...";
+  fetch("/_t0/update?k="+encodeURIComponent(K),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({node})}).then(r=>r.json()).then(d=>{$("sys-note").textContent=d.ok?(node+": "+(d.queued||"queued")):(node+": "+(d.error||"failed"))}).catch(()=>{$("sys-note").textContent=node+": request failed"});
+}
 $("theme").onclick=()=>{const t=document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark";document.documentElement.setAttribute("data-theme",t);try{localStorage.setItem("t0theme",t)}catch(e){}renderNow()};
 try{const t=localStorage.getItem("t0theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}
 
@@ -623,7 +645,7 @@ function connect(){
   const es=new EventSource("/_t0/stream?k="+encodeURIComponent(K));
   const c=$("conn");
   es.addEventListener("open",()=>{c.className="conn live";c.textContent="live"});
-  es.addEventListener("state",e=>{const d=JSON.parse(e.data);for(const k in d)S[k]=d[k];mark()});
+  es.addEventListener("state",e=>{const d=JSON.parse(e.data);for(const k in d)S[k]=d[k];mark();if($("sysmodal").classList.contains("on"))renderSys()});
   es.addEventListener("req",e=>{reqlog.unshift(JSON.parse(e.data));if(reqlog.length>400)reqlog.length=400;if(section==="requests"||section==="overview")mark()});
   es.addEventListener("toolcall",e=>{const d=JSON.parse(e.data);
     S.toolcall_feed=[d,...(S.toolcall_feed||[])].slice(0,120);

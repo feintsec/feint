@@ -5,6 +5,7 @@ import threading
 import subprocess
 import atexit
 import os
+import ssl
 import urllib.request
 
 from feint import config
@@ -126,6 +127,67 @@ def dynamic_bind(port):
     print("dynamic decoy released :%d (idle %ds)" % (port, config.DYNAMIC_TTL))
 
 
+def build_tls_ctx():
+    if not (os.path.exists(config.CERT_FILE) and os.path.exists(config.KEY_FILE)):
+        cn = config.DECOY_DOMAIN or "localhost"
+        try:
+            os.makedirs(config.DATA_DIR, exist_ok=True)
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", config.KEY_FILE,
+                            "-out", config.CERT_FILE, "-days", "3650", "-nodes", "-subj", "/CN=mail.%s" % cn],
+                           check=True, capture_output=True, timeout=30)
+            print("tls: generated self-signed cert for mail.%s" % cn)
+        except Exception as e:
+            print("tls: could not generate cert (%s); tls ports will passive-grab" % str(e)[:80])
+            return None
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(config.CERT_FILE, config.KEY_FILE)
+        return ctx
+    except Exception as e:
+        print("tls: could not load cert (%s)" % str(e)[:80])
+        return None
+
+
+def _tls_serve(conn, addr, port, ctx):
+    ip = addr[0]
+    if ip in DROPPED:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return
+    try:
+        conn.settimeout(15)
+        s = ctx.wrap_socket(conn, server_side=True)
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return
+    decoy.handle(s, ip, port)
+
+
+def tls_listener(port, ctx):
+    try:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", port))
+        srv.listen(64)
+    except Exception as e:
+        print("tls decoy :%d skipped (%s)" % (port, str(e)[:60]))
+        return
+    with LOCK:
+        BOUND[port] = time.time()
+    print("tls decoy up on :%d" % port)
+    while True:
+        try:
+            conn, addr = srv.accept()
+        except Exception:
+            continue
+        threading.Thread(target=_tls_serve, args=(conn, addr, port, ctx), daemon=True).start()
+
+
 def parse_packet(data):
     n = len(data)
     if n < 34:
@@ -201,7 +263,8 @@ def pkt_account(rec):
                 for k in [k for k, v in SCAN.items() if v["last"] < cutoff][:2000]:
                     del SCAN[k]
             if (config.CAPTURE == "dynamic" and dport and dport not in BOUND
-                    and dport not in config.RESERVED_PORTS and len(BOUND) < config.DYNAMIC_MAX):
+                    and dport not in config.RESERVED_PORTS and dport not in config.TLS_PORTS
+                    and len(BOUND) < config.DYNAMIC_MAX):
                 bind_fire = dport
         if len(PKT_SAMPLE) < 40 and (flags in ("SYN", "RST", "FIN", "SYN-ACK") or proto in ("udp", "icmp") or dport in decoy.SVC):
             PKT_SAMPLE.append({"t": time.strftime("%H:%M:%S"), "ip": src, "sport": rec.get("sport", 0),
@@ -257,14 +320,14 @@ def pkt_reporter():
 
 def nat_rule(add=True):
     if os.geteuid() != 0:
-        skip = ",".join(str(p) for p in sorted(set(config.RESERVED_PORTS) | {config.REDIRECT_PORT}))
+        skip = ",".join(str(p) for p in sorted(set(config.RESERVED_PORTS) | set(config.TLS_PORTS) | {config.REDIRECT_PORT}))
         print("redirect: not root, cannot manage nat. run this yourself:")
         print("  nft add table ip feint_nat")
         print("  nft add chain ip feint_nat prerouting '{ type nat hook prerouting priority -100 ; }'")
         print("  nft add rule ip feint_nat prerouting tcp dport != { %s } redirect to :%d" % (skip, config.REDIRECT_PORT))
         return
     if add:
-        skip = ",".join(str(p) for p in sorted(set(config.RESERVED_PORTS) | {config.REDIRECT_PORT}))
+        skip = ",".join(str(p) for p in sorted(set(config.RESERVED_PORTS) | set(config.TLS_PORTS) | {config.REDIRECT_PORT}))
         script = ("add table ip feint_nat\n"
                   "flush table ip feint_nat\n"
                   "add chain ip feint_nat prerouting { type nat hook prerouting priority -100 ; }\n"
@@ -281,7 +344,25 @@ def nat_rule(add=True):
             pass
 
 
+_UPDATING = False
+
+
+def self_update(unit):
+    def run():
+        try:
+            subprocess.run(["git", "-C", config.REPO_DIR, "fetch", "origin"], timeout=120)
+            subprocess.run(["git", "-C", config.REPO_DIR, "reset", "--hard", "origin/main"], timeout=60)
+        except Exception as e:
+            print("self-update pull failed: %s" % str(e)[:120])
+        try:
+            subprocess.Popen(["systemctl", "restart", unit])
+        except Exception as e:
+            print("self-update restart failed: %s" % str(e)[:120])
+    threading.Thread(target=run, daemon=True).start()
+
+
 def apply_directive(llm):
+    global _UPDATING
     decoy.apply_directive_fields(llm)
     if isinstance(llm, dict) and "drops" in llm:
         want = set(llm.get("drops") or [])
@@ -291,6 +372,10 @@ def apply_directive(llm):
             drop_ip(ip)
         for ip in have - want:
             undrop_ip(ip)
+    if isinstance(llm, dict) and llm.get("update") and not _UPDATING:
+        _UPDATING = True
+        print("update directive received, pulling and restarting")
+        self_update("feint-edge")
 
 
 def forwarder():
@@ -308,7 +393,7 @@ def forwarder():
                     batch.append(events.FORWARD_Q.get(timeout=0.3))
                 except Exception:
                     break
-        payload = json.dumps({"node": config.NODE, "events": batch}).encode()
+        payload = json.dumps({"node": config.NODE, "ver": config.VER, "events": batch}).encode()
         try:
             req = urllib.request.Request(url, data=payload, method="POST",
                                          headers={"Content-Type": "application/json", "X-T0-Token": config.INGEST_TOKEN,
@@ -353,6 +438,12 @@ def main():
         if config.SNIFF:
             threading.Thread(target=sniffer, daemon=True).start()
             threading.Thread(target=pkt_reporter, daemon=True).start()
+
+    if config.TLS_PORTS:
+        ctx = build_tls_ctx()
+        if ctx is not None:
+            for p in config.TLS_PORTS:
+                threading.Thread(target=tls_listener, args=(p, ctx), daemon=True).start()
 
     threading.Thread(target=forwarder, daemon=True).start()
     try:
