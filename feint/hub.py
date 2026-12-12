@@ -90,6 +90,7 @@ NETFLOW = []              # normalized zeek/suricata flow + dns records (optiona
 LOADERS = []              # captured malware loader chains (c2 + payloads harvested off decoys)
 LOADER_COUNT = 0
 C2_HOSTS = {}             # c2 host -> hit count
+LOADER_INTEL = {}         # cmd signature -> cached llm malware analysis
 DECOY_COUNT = 0
 XREUSE_COUNT = 0
 ALERT_COUNT = 0
@@ -1482,6 +1483,195 @@ def _llm_via_hub(svc, hist):
                                           "X-T0-Node": NODE, "User-Agent": "t0-edge/1.0"})
     with urllib.request.urlopen(req, timeout=35) as r:
         return (json.loads(r.read().decode() or "{}").get("reply") or "").strip("\n")
+
+
+def _tsf(x):
+    try:
+        return float(x.get("ts", 0) or 0)
+    except Exception:
+        return 0.0
+
+
+def llm_available():
+    return bool(LLM_CFG["enabled"]) and bool(os.environ.get("OPENAI_API_KEY")) and not LLM_REMOTE
+
+
+MALWARE_SYS = (
+    "You are a senior malware and threat-intel analyst. You are given a loader/dropper command line "
+    "captured by a honeypot and NEVER executed, plus its extracted payload names and C2 hosts. "
+    "Produce a technical, defensive analysis. Respond with ONLY a single JSON object, no prose around it, "
+    "with these string keys: family (best-guess malware family/campaign or 'unknown'), "
+    "summary (2-3 sentence technical overview), behavior (what the command does, concrete steps, "
+    "semicolon-separated), effects (impact on an infected host), persistence (mechanism or 'none observed'), "
+    "targets (likely target devices/arch), iocs (notable indicators beyond the obvious), "
+    "recommendation (one concrete defender action). Be specific and technical, no hedging, no disclaimers. "
+    "This is analysis of already-captured data for defense."
+)
+
+
+def _llm_raw(system_prompt, user_text, max_tokens=700):
+    global _LLM_CLIENT, LLM_TOK_IN, LLM_TOK_OUT, LLM_GENS
+    from openai import OpenAI
+    if _LLM_CLIENT is None:
+        _LLM_CLIENT = OpenAI(timeout=40, max_retries=1)
+    LLM_GENS += 1
+    r = _LLM_CLIENT.responses.create(
+        model=LLM_MODEL,
+        input=[{"role": "developer", "content": system_prompt}, {"role": "user", "content": user_text}],
+        reasoning={"effort": "low"}, max_output_tokens=max_tokens, store=False)
+    u = getattr(r, "usage", None)
+    if u is not None:
+        LLM_TOK_IN += int(getattr(u, "input_tokens", 0) or 0)
+        LLM_TOK_OUT += int(getattr(u, "output_tokens", 0) or 0)
+    return (r.output_text or "").strip()
+
+
+def llm_malware_analysis(payloads, hosts, cmd):
+    key = (cmd or "")[:300]
+    if key in LOADER_INTEL:
+        return LOADER_INTEL[key]
+    if not llm_available():
+        return None
+    user = ("Loader command:\n%s\n\nExtracted payloads: %s\nExtracted C2 hosts: %s" %
+            (cmd or "(none)", ", ".join(payloads) or "(none)", ", ".join(hosts) or "(none)"))
+    try:
+        raw = _llm_raw(MALWARE_SYS, user, 700)
+        llm_log(mode="local", svc="malware-intel", ok=True, chars=len(raw))
+    except Exception as e:
+        llm_log(mode="local", svc="malware-intel", ok=False, err=str(e)[:160])
+        return {"error": "analysis failed: " + str(e)[:120]}
+    data = None
+    m = re.search(r"\{.*\}", raw, re.S)
+    if m:
+        try:
+            data = json.loads(m.group(0))
+        except Exception:
+            data = None
+    if not isinstance(data, dict):
+        data = {"summary": raw[:1200]}
+    out = {k: (str(v)[:1500] if not isinstance(v, (list, dict)) else json.dumps(v)[:1500]) for k, v in data.items()}
+    out["_model"] = LLM_MODEL
+    LOADER_INTEL[key] = out
+    if len(LOADER_INTEL) > 500:
+        for k in list(LOADER_INTEL)[:200]:
+            del LOADER_INTEL[k]
+    return out
+
+
+def _risk_score(payloads, hosts, cmd, ports, n_exploits, n_intr, n_loader, sigs):
+    low = ((cmd or "") + " " + " ".join(payloads or [])).lower()
+    score = 0
+    factors = []
+    fam = None
+    for f in ("mozi", "mirai", "gafgyt", "bashlite", "tsunami", "hajime", "kaiten", "dofloo", "xorddos", "sora", "condi"):
+        if f in low:
+            fam = f
+            break
+    if fam:
+        score += 35
+        factors.append("matches known botnet family (%s)" % fam)
+    elif payloads:
+        score += 20
+        factors.append("fetches and runs a remote payload")
+    if re.search(r"wget|curl|tftp|ftpget", low):
+        score += 10
+        factors.append("remote file download")
+    if re.search(r"chmod|777|\+x", low):
+        score += 6
+        factors.append("sets executable permissions")
+    if re.search(r"/tmp|/dev/shm|/var/run", low):
+        score += 4
+        factors.append("drops into a world-writable path")
+    if any(h and "%" not in h for h in (hosts or [])):
+        score += 10
+        factors.append("live C2 host extracted")
+    if ports:
+        score += min(18, len(ports) * 2)
+        factors.append("%d distinct ports touched by source" % len(ports))
+    if n_exploits:
+        score += 10
+        factors.append("%d exploit attempt(s) from source" % n_exploits)
+    if n_intr > 5:
+        score += 5
+        factors.append("sustained intrusion activity (%d events)" % n_intr)
+    if n_loader > 3:
+        score += 5
+        factors.append("loader delivered %dx (retries/persistence)" % n_loader)
+    if "dc-asn" in (sigs or set()):
+        score += 5
+        factors.append("hosted/datacenter ASN")
+    score = min(100, score)
+    level = ("critical" if score >= 80 else "high" if score >= 60 else
+             "elevated" if score >= 40 else "moderate" if score >= 20 else "low")
+    return {"score": score, "level": level, "family_guess": fam or "", "factors": factors}
+
+
+def loader_forensics(ip, cmd):
+    with LOCK:
+        matches = [l for l in LOADERS if l.get("ip") == ip and l.get("cmd") == cmd]
+        loader = matches[0] if matches else {"ip": ip, "cmd": cmd, "hosts": [], "payloads": [],
+                                             "n": 1, "node": "", "t": "", "ts": 0}
+        hosts = list(loader.get("hosts") or [])
+        payloads = list(loader.get("payloads") or [])
+        s = SESSIONS.get(ip, {})
+        dec = [e for e in DECOY_HITS if e.get("ip") == ip]
+        intr = [e for e in INTRUSIONS if e.get("ip") == ip]
+        expl = [e for e in EXPLOITS if e.get("ip") == ip]
+        ldr = [e for e in LOADERS if e.get("ip") == ip]
+        ports = set()
+        svcs = {}
+        for e in dec:
+            if isinstance(e.get("port"), int):
+                ports.add(e["port"])
+            if e.get("svc"):
+                svcs[e["svc"]] = svcs.get(e["svc"], 0) + 1
+        for e in intr:
+            if isinstance(e.get("port"), int):
+                ports.add(e["port"])
+        sc = SCAN.get(ip, {})
+        scan_ports = sc.get("dports")
+        if isinstance(scan_ports, set):
+            ports |= {p for p in scan_ports if isinstance(p, int)}
+        scan_dsts = sc.get("dsts")
+        if isinstance(s.get("ports"), set):
+            ports |= {p for p in s["ports"] if isinstance(p, int)}
+        all_ev = dec + intr + expl + ldr
+        ts_vals = [_tsf(e) for e in all_ev if e.get("ts")]
+        first = min(ts_vals) if ts_vals else _tsf(loader)
+        last = max(ts_vals) if ts_vals else _tsf(loader)
+        kinds = {"decoy_touches": len(dec), "intrusions": len(intr), "exploits": sum(e.get("n", 1) for e in expl),
+                 "loaders": sum(e.get("n", 1) for e in ldr)}
+        c2info = []
+        for h in hosts:
+            refs = [l for l in LOADERS if h in (l.get("hosts") or [])]
+            srcs = sorted(set(l.get("ip") for l in refs if l.get("ip")))
+            c2info.append({"host": h, "deliveries": sum(l.get("n", 1) for l in refs),
+                           "distinct_srcs": len(srcs), "srcs": srcs[:25],
+                           "payloads": sorted({p for l in refs for p in (l.get("payloads") or [])})[:10]})
+        related = [{"t": e.get("t"), "cls": e.get("cls"), "n": e.get("n", 1),
+                    "cmd": (e.get("cmd") or "")[:200]} for e in expl][:12]
+        recent_decoys = [{"t": e.get("t"), "svc": e.get("svc"), "port": e.get("port"),
+                          "node": e.get("node", "")} for e in sorted(dec, key=_tsf, reverse=True)[:12]]
+        ssh = s.get("ssh") or {}
+        sess = {"status": s.get("status", "unseen"), "tok": s.get("tok", 0), "hits": s.get("hits", 0),
+                "bytes": s.get("bytes", 0), "asn": s.get("asn", ""), "cc": s.get("cc", ""),
+                "sid": s.get("sid", ""), "node": s.get("node", loader.get("node", "")),
+                "sigs": sorted(x for x in (s.get("sig") or set())),
+                "ssh_failed": ssh.get("failed", 0), "ssh_users": sorted(ssh.get("users", set()))[:12]}
+        sigs = set(s.get("sig") or set())
+    risk = _risk_score(payloads, hosts, cmd, ports, kinds["exploits"], kinds["intrusions"], kinds["loaders"], sigs)
+    return {
+        "loader": {"t": loader.get("t", ""), "ts": loader.get("ts", 0), "ip": ip, "node": loader.get("node", ""),
+                   "hosts": hosts, "payloads": payloads, "cmd": cmd, "n": loader.get("n", 1),
+                   "urls": list(loader.get("urls") or [])},
+        "src": {"ip": ip, "first_seen": first, "last_seen": last, "span_s": max(0, int(last - first)),
+                "total_events": len(all_ev), "by_kind": kinds, "ports": sorted(ports)[:60],
+                "services": svcs, "session": sess, "recent_decoys": recent_decoys,
+                "scan_targets": len(scan_dsts) if isinstance(scan_dsts, set) else 0},
+        "c2": c2info,
+        "related_exploits": related,
+        "risk": risk,
+    }
 
 
 def engage_on():
@@ -2997,6 +3187,24 @@ class H(BaseHTTPRequestHandler):
             apply_action(data.get("kind"), data.get("ip"), data.get("swarm"), bool(data.get("gauntlet")))
             broadcast({"type": "state", "d": snapshot()})
             return self.send_json({"ok": True})
+        if u.path == "/_t0/loader_detail" and self.admin_ok(q):
+            n = int(self.headers.get("Content-Length", 0))
+            try:
+                data = json.loads(self.rfile.read(n) or b"{}")
+            except Exception:
+                return self.send_json({"error": "bad json"})
+            dip = str(data.get("ip", ""))[:45]
+            dcmd = str(data.get("cmd", ""))[:600]
+            detail = loader_forensics(dip, dcmd)
+            if data.get("llm"):
+                if llm_available():
+                    detail["llm"] = llm_malware_analysis(detail["loader"]["payloads"],
+                                                         detail["loader"]["hosts"], dcmd) or {"enabled": False}
+                    if "enabled" not in detail["llm"]:
+                        detail["llm"]["enabled"] = True
+                else:
+                    detail["llm"] = {"enabled": False}
+            return self.send_json(detail)
         if u.path == "/_t0/update" and self.admin_ok(q):
             n = int(self.headers.get("Content-Length", 0))
             data = json.loads(self.rfile.read(n) or b"{}")
