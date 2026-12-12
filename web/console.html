@@ -642,7 +642,7 @@ function fetchLoaderDetail(id){if(LFETCH.has(id))return;const m=LMAP[id];if(!m)r
     .catch(()=>{LDET[id]={error:"fetch failed"};LFETCH.delete(id);renderNow()})}
 function fts(t){if(!t)return"-";try{return new Date(t*1000).toISOString().replace("T"," ").replace(/\..+/,"")+"Z"}catch(e){return"-"}}
 function dsec(s){s=s||0;if(s<60)return s+"s";if(s<3600)return Math.floor(s/60)+"m "+(s%60)+"s";if(s<86400)return Math.floor(s/3600)+"h "+Math.floor((s%3600)/60)+"m";return Math.floor(s/86400)+"d "+Math.floor((s%86400)/3600)+"h"}
-function kvr(k,v){return `<div style="display:flex;gap:.6rem;margin:.12rem 0;font-size:.8rem"><span style="color:var(--dim);min-width:140px;flex-shrink:0">${k}</span><span style="color:var(--ink);word-break:break-word">${v}</span></div>`}
+function kvr(k,v){return `<div style="display:flex;gap:.6rem;margin:.12rem 0;font-size:.8rem"><span style="color:var(--dim);min-width:140px;max-width:140px;flex-shrink:0">${k}</span><span style="color:var(--ink);flex:1;min-width:0;overflow-wrap:anywhere;word-break:break-word">${v}</span></div>`}
 function dhead(t){return `<div style="font-weight:700;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:.7rem 0 .3rem">${t}</div>`}
 function loaderRows(loaders){return loaders.map(e=>{const id=lid(e);LMAP[id]={ip:e.ip,cmd:e.cmd};const open=LEXP.has(id);
   const row=`<tr onclick="toggleLoader('${id}')" style="cursor:pointer"><td style="color:var(--dim);white-space:nowrap">${open?"▾":"▸"} ${esc(e.t)}</td><td class=ipc>${esc(e.ip)}${e.n>1?` <span class=m>×${e.n}</span>`:""}</td><td>${ntag(e.node)}</td><td class=mono style="color:var(--coral)">${(e.hosts||[]).map(esc).join(", ")||"?"}</td><td class=mono style="color:var(--amber);max-width:200px;overflow:hidden;text-overflow:ellipsis">${(e.payloads||[]).map(esc).join(" ")}</td><td class=mono style="color:var(--mute);max-width:340px;overflow:hidden;text-overflow:ellipsis" title="${esc(e.cmd||"")}">${esc(e.cmd||"")}</td></tr>`;
@@ -651,50 +651,50 @@ function loaderRows(loaders){return loaders.map(e=>{const id=lid(e);LMAP[id]={ip
   if(!LDET[id]){fetchLoaderDetail(id);body='<div class=empty style="padding:1rem">loading forensic detail...</div>'}
   else body=renderLoaderDetail(LDET[id]);
   return row+`<tr><td colspan=6 style="padding:0;background:rgba(127,127,127,.06)"><div style="padding:.6rem 1rem 1rem;border-left:2px solid var(--coral)">${body}</div></td></tr>`}).join("")}
+function dsec_box(title,inner,full){return `<div style="min-width:0;${full?'grid-column:1/-1;':''}">${dhead(title)}${inner}</div>`}
 function renderLoaderDetail(d){
   if(d.error)return `<div class=empty>error: ${esc(d.error)}</div>`;
   const r=d.risk||{},src=d.src||{},se=src.session||{},lo=d.loader||{},bk=src.by_kind||{};
   const rc={critical:"var(--coral)",high:"var(--coral)",elevated:"var(--amber)",moderate:"var(--amber)",low:"var(--teal)"}[r.level]||"var(--mute)";
-  let h="";
-  h+=`<div style="display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap;margin-bottom:.3rem"><span style="font-size:1.5rem;font-weight:800;color:${rc}">${r.score??"-"}</span><span style="color:${rc};font-weight:700;text-transform:uppercase;letter-spacing:.05em">${esc(r.level||"-")} risk</span>${r.family_guess?`<span class="tag hot">${esc(r.family_guess)}</span>`:""}</div>`;
-  if((r.factors||[]).length)h+=`<div style="font-size:.78rem;color:var(--soft);margin-bottom:.2rem">${r.factors.map(f=>"• "+esc(f)).join("&nbsp;&nbsp;")}</div>`;
-  h+=dhead("source "+esc(src.ip||""));
-  h+=kvr("first → last seen",fts(src.first_seen)+" → "+fts(src.last_seen)+" <span style='color:var(--dim)'>("+dsec(src.span_s)+")</span>");
-  h+=kvr("total events",(src.total_events||0)+` <span style="color:var(--dim)">(decoys ${bk.decoy_touches||0} · intrusions ${bk.intrusions||0} · exploits ${bk.exploits||0} · loaders ${bk.loaders||0})</span>`);
-  h+=kvr("ports touched",(src.ports||[]).length?`<span class=mono>${(src.ports||[]).join(", ")}</span>`:"-");
-  h+=kvr("services",Object.keys(src.services||{}).length?Object.entries(src.services).map(([k,v])=>esc(k)+"×"+v).join(", "):"-");
-  if(src.scan_targets)h+=kvr("scan targets",src.scan_targets+" distinct hosts");
-  h+=kvr("session",`${esc(se.status||"-")} · ${(se.tok||0).toLocaleString()} tokens burned${se.sid?` · sid ${esc(se.sid)}`:""}`);
-  if(se.asn||se.cc)h+=kvr("network",esc([se.asn,se.cc].filter(Boolean).join(" · ")));
-  if((se.sigs||[]).length)h+=kvr("tells",se.sigs.map(x=>`<span class="tag">${esc(x)}</span>`).join(" "));
-  if(se.ssh_failed)h+=kvr("ssh brute",se.ssh_failed+" failed"+((se.ssh_users||[]).length?" · users "+se.ssh_users.map(esc).join(", "):""));
-  h+=dhead("loader");
-  h+=kvr("payloads",(lo.payloads||[]).length?`<span class=mono style="color:var(--amber)">${lo.payloads.map(esc).join(" ")}</span>`:"-");
-  if((lo.urls||[]).length)h+=kvr("urls",`<span class=mono style="color:var(--coral)">${lo.urls.map(esc).join("<br>")}</span>`);
-  h+=kvr("command",`<span class=mono style="color:var(--ink);white-space:pre-wrap">${esc(lo.cmd||"")}</span>`);
-  h+=kvr("delivered",(lo.n||1)+"× from this source");
-  if((d.c2||[]).length){h+=dhead("c2 infrastructure");
-    d.c2.forEach(c=>{h+=kvr(`<span class=mono style="color:var(--coral)">${esc(c.host)}</span>`,`${c.deliveries} deliveries · ${c.distinct_srcs} distinct sources${(c.payloads||[]).length?" · "+c.payloads.map(esc).join(" "):""}`);
-      if((c.srcs||[]).length>1)h+=`<div style="font-size:.74rem;color:var(--dim);margin:0 0 .2rem 140px"><span class=mono>${c.srcs.map(esc).join(", ")}</span></div>`})}
-  if((d.related_exploits||[]).length){h+=dhead("related exploit attempts ("+d.related_exploits.length+")");
-    h+=`<div style="max-height:130px;overflow:auto">${d.related_exploits.map(x=>`<div style="font-size:.76rem;margin:.1rem 0"><span class="tag hot">${esc(x.cls||"")}</span>${x.n>1?` ×${x.n}`:""} <span class=mono style="color:var(--mute)">${esc(x.cmd||"")}</span></div>`).join("")}</div>`}
-  h+=dhead("malware analysis");
+  let risk=`<div style="grid-column:1/-1;display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap"><span style="font-size:1.5rem;font-weight:800;color:${rc}">${r.score??"-"}</span><span style="color:${rc};font-weight:700;text-transform:uppercase;letter-spacing:.05em">${esc(r.level||"-")} risk</span>${r.family_guess?`<span class="tag hot">${esc(r.family_guess)}</span>`:""}</div>`;
+  if((r.factors||[]).length)risk+=`<div style="grid-column:1/-1;font-size:.78rem;color:var(--soft)">${r.factors.map(f=>"• "+esc(f)).join("&nbsp;&nbsp;")}</div>`;
+  let s="";
+  s+=kvr("first → last",fts(src.first_seen)+" → "+fts(src.last_seen)+" <span style='color:var(--dim)'>("+dsec(src.span_s)+")</span>");
+  s+=kvr("total events",(src.total_events||0)+` <span style="color:var(--dim)">(d${bk.decoy_touches||0}·i${bk.intrusions||0}·e${bk.exploits||0}·l${bk.loaders||0})</span>`);
+  s+=kvr("ports touched",(src.ports||[]).length?`<span class=mono>${(src.ports||[]).join(", ")}</span>`:"-");
+  s+=kvr("services",Object.keys(src.services||{}).length?Object.entries(src.services).map(([k,v])=>esc(k)+"×"+v).join(", "):"-");
+  if(src.scan_targets)s+=kvr("scan targets",src.scan_targets+" distinct hosts");
+  s+=kvr("session",`${esc(se.status||"-")} · ${(se.tok||0).toLocaleString()} tok burned${se.sid?` · sid ${esc(se.sid)}`:""}`);
+  if(se.asn||se.cc)s+=kvr("network",esc([se.asn,se.cc].filter(Boolean).join(" · ")));
+  if((se.sigs||[]).length)s+=kvr("tells",se.sigs.map(x=>`<span class="tag">${esc(x)}</span>`).join(" "));
+  if(se.ssh_failed)s+=kvr("ssh brute",se.ssh_failed+" failed"+((se.ssh_users||[]).length?" · "+se.ssh_users.map(esc).join(", "):""));
+  let lod="";
+  lod+=kvr("payloads",(lo.payloads||[]).length?`<span class=mono style="color:var(--amber)">${lo.payloads.map(esc).join(" ")}</span>`:"-");
+  if((lo.urls||[]).length)lod+=kvr("urls",`<span class=mono style="color:var(--coral);overflow-wrap:anywhere;word-break:break-all">${lo.urls.map(esc).join("<br>")}</span>`);
+  lod+=kvr("delivered",(lo.n||1)+"× from this source");
+  lod+=kvr("command",`<span class=mono style="color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all">${esc(lo.cmd||"")}</span>`);
+  let c2="";
+  (d.c2||[]).forEach(c=>{c2+=kvr(`<span class=mono style="color:var(--coral);overflow-wrap:anywhere">${esc(c.host)}</span>`,`${c.deliveries} deliveries · ${c.distinct_srcs} src${(c.payloads||[]).length?" · "+c.payloads.map(esc).join(" "):""}`);
+    if((c.srcs||[]).length>1)c2+=`<div style="font-size:.74rem;color:var(--dim);margin:0 0 .2rem;overflow-wrap:anywhere"><span class=mono>${c.srcs.map(esc).join(", ")}</span></div>`});
+  let rel="";
+  (d.related_exploits||[]).forEach(x=>{rel+=`<div style="font-size:.76rem;margin:.1rem 0"><span class="tag hot">${esc(x.cls||"")}</span>${x.n>1?` ×${x.n}`:""} <span class=mono style="color:var(--mute);overflow-wrap:anywhere;word-break:break-all">${esc(x.cmd||"")}</span></div>`});
+  let ll="";
   const L=d.llm||{};
-  if(L.enabled===false)h+=`<div class=empty style="text-align:left;padding:.5rem 0;color:var(--amber)">LLM is off or has no OPENAI_API_KEY. enable the LLM (System → or set the key and switch it on) for family identification, behavior, effects and IOCs.</div>`;
-  else if(L.error)h+=`<div class=empty style="text-align:left">analysis unavailable: ${esc(L.error)}</div>`;
-  else{
-    const row=(k,v)=>v?kvr(k,esc(v)):"";
-    h+=row("family",L.family);
-    h+=row("summary",L.summary);
-    h+=row("behavior",L.behavior);
-    h+=row("effects",L.effects);
-    h+=row("persistence",L.persistence);
-    h+=row("targets",L.targets);
-    h+=row("iocs",L.iocs);
-    h+=row("recommendation",L.recommendation);
-    if(L._model)h+=`<div style="font-size:.68rem;color:var(--dim);margin-top:.3rem">generated by ${esc(L._model)}</div>`;
-  }
-  return h;
+  if(L.enabled===false)ll=`<div style="color:var(--amber);font-size:.8rem">LLM is off or has no OPENAI_API_KEY. enable the LLM (set the key and switch it on) for family identification, behavior, effects and IOCs.</div>`;
+  else if(L.error)ll=`<div class=empty style="text-align:left">analysis unavailable: ${esc(L.error)}</div>`;
+  else{const row=(k,v)=>v?kvr(k,esc(v)):"";
+    ll+=row("family",L.family);ll+=row("summary",L.summary);ll+=row("behavior",L.behavior);ll+=row("effects",L.effects);
+    ll+=row("persistence",L.persistence);ll+=row("targets",L.targets);ll+=row("iocs",L.iocs);ll+=row("recommendation",L.recommendation);
+    if(L._model)ll+=`<div style="font-size:.68rem;color:var(--dim);margin-top:.3rem">generated by ${esc(L._model)}</div>`}
+  let out=`<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.2rem 1.6rem;align-items:start">`;
+  out+=risk;
+  out+=dsec_box("source "+esc(src.ip||""),s);
+  out+=dsec_box("loader",lod);
+  if((d.c2||[]).length)out+=dsec_box("c2 infrastructure",c2);
+  if((d.related_exploits||[]).length)out+=dsec_box("related exploits ("+d.related_exploits.length+")",rel);
+  out+=dsec_box("malware analysis",ll,true);
+  out+=`</div>`;
+  return out;
 }
 $("theme").onclick=()=>{const t=document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark";document.documentElement.setAttribute("data-theme",t);try{localStorage.setItem("t0theme",t)}catch(e){}renderNow()};
 try{const t=localStorage.getItem("t0theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}
