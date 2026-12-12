@@ -81,6 +81,7 @@ tbody tr:hover{background:color-mix(in srgb,var(--accent) 8%,var(--panel2))}
 tbody tr:last-child td{border-bottom:0}
 tr.clk{cursor:pointer}
 tr.clk:hover{background:color-mix(in srgb,var(--violet) 10%,var(--panel2))}
+tbody tr.ndet:hover{background:transparent}
 td.r,th.r{text-align:right}
 .sid{color:var(--teal)}.ipc{color:var(--soft)}
 .tag{display:inline-block;font-size:.62rem;padding:.04rem .35rem;border-radius:4px;border:1px solid var(--line);color:var(--mute)}
@@ -499,7 +500,7 @@ function vNetwork(){const ss=S.sessions||[],m=S.metrics||{};
   const decoyTable=dh.length?`<table><thead><tr><th>t</th><th>src</th><th>node</th><th>svc</th><th>captured</th></tr></thead><tbody>${dh.map(e=>{const k=dkey(e),op=!!decoyOpen[k],eng=e.engaged&&(e.transcript||[]).length;
     return `<tr ${eng?`class=clk data-decoy="${k}"`:""}><td style="color:var(--dim)">${esc(e.t)}</td><td class=ipc>${esc(e.ip)}</td><td>${ntag(e.node)}</td><td><span class="tag tool">${esc(e.svc)}:${e.port}</span>${e.engaged?' <span class="tag ai">AI</span>':""}</td><td class="mono" style="color:var(--mute);max-width:260px;overflow:hidden;text-overflow:ellipsis">${eng?(op?"▾":"▸")+" ":""}${(e.creds&&e.creds.length)?'<span style="color:var(--coral)">creds: '+esc(e.creds.join(" "))+'</span>':esc(e.captured||"")}</td></tr>${op?`<tr><td colspan=5 style="background:var(--panel2)"><div class=chain style="padding:.3rem .2rem">${(e.transcript||[]).map(l=>`<div class=step style="grid-template-columns:2.6rem 1fr"><span class=tm style="color:${l.d==='in'?'var(--coral)':'var(--teal)'}">${l.d==='in'?'in':'out'}</span><span class="bd mono" style="white-space:pre-wrap;color:${l.d==='in'?'var(--soft)':'var(--mute)'}">${(l.x!=null&&l.x!=="")?esc(l.x):'<span style="color:var(--dim);font-style:italic">· no response</span>'}</span></div>`).join("")}</div></td></tr>`:""}`}).join("")}</tbody></table>`:'<div class=empty>no decoy connections yet</div>';
   const loaders=S.loaders||[];
-  const loaderCard=`<div class="card acc acc-hot" style="margin-bottom:.5rem"><div class=ch>⚠ malware loaders / c2 harvested <span class=m>${loaders.length} captured · ${(S.c2||[]).length} distinct c2 · click a row for forensics</span></div>${loaders.length?`<div class="scroll" style="--mh:360px"><table><thead><tr><th>t</th><th>src</th><th>node</th><th>c2 host</th><th>payloads</th><th>loader cmd</th></tr></thead><tbody>${loaderRows(loaders)}</tbody></table></div>`:'<div class=empty>no loader chains captured yet</div>'}</div>`;
+  const loaderCard=`<div class="card acc acc-hot" style="margin-bottom:.5rem"><div class=ch>⚠ malware loaders / c2 harvested <span class=m>${loaders.length} captured · ${(S.c2||[]).length} distinct c2 · click a row for forensics</span></div>${loaders.length?`<div class="scroll" style="--mh:360px"><table><thead><tr><th>t</th><th>src</th><th>node</th><th>risk</th><th>c2 host</th><th>payloads</th><th>loader cmd</th></tr></thead><tbody>${loaderRows(loaders)}</tbody></table></div>`:'<div class=empty>no loader chains captured yet</div>'}</div>`;
   const llm=S.llm||{};
   const llmR=`<span class=llmc><button class="tgl ${llm.enabled?'on':''}" title="llm generation ${llm.enabled?'on':'off'}" onclick="toggleLlm(${llm.enabled?1:0})"></button><span class=mut>llm ${esc(llm.model||'?')} · ${llm.gens||0}g · ${fmt(llm.tok||0)} tok · ${llm.turns||0}t/${llm.secs||0}s · x${llm.concurrency||0}${llm.engage?'':' · idle'}</span><button class=ico title="caps" onclick="openLlmCfg()">⚙</button></span>`;
   return kpis+nodestrip+
@@ -645,54 +646,50 @@ function dsec(s){s=s||0;if(s<60)return s+"s";if(s<3600)return Math.floor(s/60)+"
 function kvr(k,v){return `<div style="display:flex;gap:.6rem;margin:.12rem 0;font-size:.8rem"><span style="color:var(--dim);min-width:140px;max-width:140px;flex-shrink:0">${k}</span><span style="color:var(--ink);flex:1;min-width:0;overflow-wrap:anywhere;word-break:break-word">${v}</span></div>`}
 function dhead(t){return `<div style="font-weight:700;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:0 0 .4rem;padding-bottom:.3rem;border-bottom:1px solid rgba(127,127,127,.22)">${t}</div>`}
 function loaderRows(loaders){return loaders.map(e=>{const id=lid(e);LMAP[id]={ip:e.ip,cmd:e.cmd};const open=LEXP.has(id);
-  const row=`<tr onclick="toggleLoader('${id}')" style="cursor:pointer"><td style="color:var(--dim);white-space:nowrap">${open?"▾":"▸"} ${esc(e.t)}</td><td class=ipc>${esc(e.ip)}${e.n>1?` <span class=m>×${e.n}</span>`:""}</td><td>${ntag(e.node)}</td><td class=mono style="color:var(--coral)">${(e.hosts||[]).map(esc).join(", ")||"?"}</td><td class=mono style="color:var(--amber);max-width:200px;overflow:hidden;text-overflow:ellipsis">${(e.payloads||[]).map(esc).join(" ")}</td><td class=mono style="color:var(--mute);max-width:340px;overflow:hidden;text-overflow:ellipsis" title="${esc(e.cmd||"")}">${esc(e.cmd||"")}</td></tr>`;
+  const row=`<tr onclick="toggleLoader('${id}')" style="cursor:pointer"><td style="color:var(--dim);white-space:nowrap">${open?"▾":"▸"} ${esc(e.t)}</td><td class=ipc>${esc(e.ip)}${e.n>1?` <span class=m>×${e.n}</span>`:""}</td><td>${ntag(e.node)}</td><td style="font-weight:700;color:${rcol(e.risk_level)}">${e.risk!=null?e.risk:"-"}</td><td class=mono style="color:var(--coral)">${(e.hosts||[]).map(esc).join(", ")||"?"}</td><td class=mono style="color:var(--amber);max-width:200px;overflow:hidden;text-overflow:ellipsis">${(e.payloads||[]).map(esc).join(" ")}</td><td class=mono style="color:var(--mute);max-width:340px;overflow:hidden;text-overflow:ellipsis" title="${esc(e.cmd||"")}">${esc(e.cmd||"")}</td></tr>`;
   if(!open)return row;
   let body;
   if(!LDET[id]){fetchLoaderDetail(id);body='<div class=empty style="padding:1rem">loading forensic detail...</div>'}
   else body=renderLoaderDetail(LDET[id]);
-  return row+`<tr><td colspan=6 style="padding:0;background:rgba(127,127,127,.06);white-space:normal"><div style="padding:.6rem 1rem 1rem;border-left:2px solid var(--coral);white-space:normal">${body}</div></td></tr>`}).join("")}
-function dsec_box(title,inner,full){return `<div style="min-width:0;background:rgba(127,127,127,.05);border:1px solid rgba(127,127,127,.16);border-radius:8px;padding:.55rem .75rem;${full?'grid-column:1/-1;':''}">${dhead(title)}${inner}</div>`}
+  return row+`<tr class=ndet><td colspan=7 style="padding:0;white-space:normal"><div style="padding:.7rem 1rem 1.1rem;border-left:2px solid ${rcol((LDET[id]&&LDET[id].risk||{}).level)};white-space:normal">${body}</div></td></tr>`}).join("")}
+function rcol(l){return {critical:"var(--coral)",high:"var(--coral)",elevated:"var(--amber)",moderate:"var(--amber)",low:"var(--teal)"}[l]||"var(--mute)"}
+function kvg(rows){const c=rows.filter(r=>r[1]!=null&&r[1]!=="").map(r=>`<div style="color:var(--dim);font-size:.77rem">${r[0]}</div><div style="color:var(--ink);font-size:.8rem;min-width:0;overflow-wrap:anywhere">${r[1]}</div>`).join("");return `<div style="display:grid;grid-template-columns:max-content 1fr;gap:.22rem .8rem;align-items:start">${c}</div>`}
+function dsec_box(title,inner,full){return `<div style="min-width:0;${full?'grid-column:1/-1;':''}">${dhead(title)}${inner}</div>`}
 function renderLoaderDetail(d){
   if(d.error)return `<div class=empty>error: ${esc(d.error)}</div>`;
   const r=d.risk||{},src=d.src||{},se=src.session||{},lo=d.loader||{},bk=src.by_kind||{};
-  const rc={critical:"var(--coral)",high:"var(--coral)",elevated:"var(--amber)",moderate:"var(--amber)",low:"var(--teal)"}[r.level]||"var(--mute)";
-  let risk=`<div style="grid-column:1/-1;display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap"><span style="font-size:1.5rem;font-weight:800;color:${rc}">${r.score??"-"}</span><span style="color:${rc};font-weight:700;text-transform:uppercase;letter-spacing:.05em">${esc(r.level||"-")} risk</span>${r.family_guess?`<span class="tag hot">${esc(r.family_guess)}</span>`:""}</div>`;
-  if((r.factors||[]).length)risk+=`<div style="grid-column:1/-1;font-size:.78rem;color:var(--soft)">${r.factors.map(f=>"• "+esc(f)).join("&nbsp;&nbsp;")}</div>`;
-  let s="";
-  s+=kvr("first → last",fts(src.first_seen)+" → "+fts(src.last_seen)+" <span style='color:var(--dim)'>("+dsec(src.span_s)+")</span>");
-  s+=kvr("total events",(src.total_events||0)+` <span style="color:var(--dim)">(d${bk.decoy_touches||0}·i${bk.intrusions||0}·e${bk.exploits||0}·l${bk.loaders||0})</span>`);
-  s+=kvr("ports touched",(src.ports||[]).length?`<span class=mono>${(src.ports||[]).join(", ")}</span>`:"-");
-  s+=kvr("services",Object.keys(src.services||{}).length?Object.entries(src.services).map(([k,v])=>esc(k)+"×"+v).join(", "):"-");
-  if(src.scan_targets)s+=kvr("scan targets",src.scan_targets+" distinct hosts");
-  s+=kvr("session",`${esc(se.status||"-")} · ${(se.tok||0).toLocaleString()} tok burned${se.sid?` · sid ${esc(se.sid)}`:""}`);
-  if(se.asn||se.cc)s+=kvr("network",esc([se.asn,se.cc].filter(Boolean).join(" · ")));
-  if((se.sigs||[]).length)s+=kvr("tells",se.sigs.map(x=>`<span class="tag">${esc(x)}</span>`).join(" "));
-  if(se.ssh_failed)s+=kvr("ssh brute",se.ssh_failed+" failed"+((se.ssh_users||[]).length?" · "+se.ssh_users.map(esc).join(", "):""));
-  let lod="";
-  lod+=kvr("payloads",(lo.payloads||[]).length?`<span class=mono style="color:var(--amber)">${lo.payloads.map(esc).join(" ")}</span>`:"-");
-  if((lo.urls||[]).length)lod+=kvr("urls",`<span class=mono style="color:var(--coral);overflow-wrap:anywhere;word-break:break-all">${lo.urls.map(esc).join("<br>")}</span>`);
-  lod+=kvr("delivered",(lo.n||1)+"× from this source");
-  lod+=kvr("command",`<span class=mono style="color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all">${esc(lo.cmd||"")}</span>`);
-  let c2="";
-  (d.c2||[]).forEach(c=>{c2+=kvr(`<span class=mono style="color:var(--coral);overflow-wrap:anywhere">${esc(c.host)}</span>`,`${c.deliveries} deliveries · ${c.distinct_srcs} src${(c.payloads||[]).length?" · "+c.payloads.map(esc).join(" "):""}`);
-    if((c.srcs||[]).length>1)c2+=`<div style="font-size:.74rem;color:var(--dim);margin:0 0 .2rem;overflow-wrap:anywhere"><span class=mono>${c.srcs.map(esc).join(", ")}</span></div>`});
+  const rc=rcol(r.level);
+  let risk=`<div style="grid-column:1/-1;display:flex;align-items:baseline;gap:.7rem;flex-wrap:wrap;border-bottom:1px solid rgba(127,127,127,.2);padding-bottom:.45rem;margin-bottom:.1rem"><span style="font-size:1.4rem;font-weight:800;color:${rc}">${r.score??"-"}</span><span style="color:${rc};font-weight:700;text-transform:uppercase;letter-spacing:.05em;font-size:.82rem">${esc(r.level||"-")} risk</span>${r.family_guess?`<span class="tag hot">${esc(r.family_guess)}</span>`:""}</div>`;
+  const srcg=kvg([
+    ["first → last",fts(src.first_seen)+" → "+fts(src.last_seen)+" <span style='color:var(--dim)'>("+dsec(src.span_s)+")</span>"],
+    ["events",(src.total_events||0)+` <span style="color:var(--dim)">(decoy ${bk.decoy_touches||0} · intr ${bk.intrusions||0} · expl ${bk.exploits||0} · load ${bk.loaders||0})</span>`],
+    ["ports",(src.ports||[]).length?`<span class=mono>${(src.ports||[]).join(", ")}</span>`:"-"],
+    ["services",Object.keys(src.services||{}).length?Object.entries(src.services).map(([k,v])=>esc(k)+"×"+v).join(", "):"-"],
+    ["session",`${esc(se.status||"-")} · ${(se.tok||0).toLocaleString()} tok burned${se.sid?` · sid ${esc(se.sid)}`:""}`],
+    ["network",[se.asn,se.cc].filter(Boolean).map(esc).join(" · ")],
+    ["tells",(se.sigs||[]).length?se.sigs.map(x=>`<span class="tag">${esc(x)}</span>`).join(" "):""],
+    ["ssh brute",se.ssh_failed?se.ssh_failed+" failed":""],
+  ]);
+  const lodg=kvg([
+    ["payloads",(lo.payloads||[]).length?`<span class=mono style="color:var(--amber)">${lo.payloads.map(esc).join(" ")}</span>`:"-"],
+    ["urls",(lo.urls||[]).length?`<span class=mono style="color:var(--coral)">${lo.urls.map(esc).join("<br>")}</span>`:""],
+    ["delivered",(lo.n||1)+"×"],
+    ["command",`<span class=mono style="color:var(--ink)">${esc(lo.cmd||"")}</span>`],
+  ]);
+  let c2g="";
+  (d.c2||[]).forEach(c=>{c2g+=kvg([[`<span class=mono style="color:var(--coral)">${esc(c.host)}</span>`,
+    `${c.deliveries} deliveries · ${c.distinct_srcs} src${(c.srcs||[]).length>1?`<br><span class=mono style="color:var(--dim);font-size:.74rem">${c.srcs.map(esc).join(", ")}</span>`:""}`]])});
   let rel="";
-  (d.related_exploits||[]).forEach(x=>{rel+=`<div style="font-size:.76rem;margin:.1rem 0"><span class="tag hot">${esc(x.cls||"")}</span>${x.n>1?` ×${x.n}`:""} <span class=mono style="color:var(--mute);overflow-wrap:anywhere;word-break:break-all">${esc(x.cmd||"")}</span></div>`});
-  let ll="";
-  const L=d.llm||{};
-  if(L.enabled===false)ll=`<div style="color:var(--amber);font-size:.8rem">LLM is off or has no OPENAI_API_KEY. enable the LLM (set the key and switch it on) for family identification, behavior, effects and IOCs.</div>`;
+  (d.related_exploits||[]).forEach(x=>{rel+=`<div style="font-size:.78rem;margin:.12rem 0"><span class="tag hot">${esc(x.cls||"")}</span>${x.n>1?` ×${x.n}`:""} <span class=mono style="color:var(--mute)">${esc(x.cmd||"")}</span></div>`});
+  let ll="";const L=d.llm||{};
+  if(L.enabled===false)ll=`<div style="color:var(--amber);font-size:.8rem">LLM is off or has no OPENAI_API_KEY. enable it for the malware summary and behavior.</div>`;
   else if(L.error)ll=`<div class=empty style="text-align:left">analysis unavailable: ${esc(L.error)}</div>`;
-  else{const row=(k,v)=>v?`<div style="margin-bottom:.5rem"><div style="font-size:.66rem;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin-bottom:.1rem">${k}</div><div style="font-size:.82rem;color:var(--ink);line-height:1.45;overflow-wrap:anywhere">${esc(v)}</div></div>`:"";
-    ll+=`<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 1.6rem">`;
-    ll+=row("family",L.family);ll+=row("persistence",L.persistence);
-    ll+=`<div style="grid-column:1/-1">`+row("summary",L.summary)+row("behavior",L.behavior)+row("effects",L.effects)+row("targets",L.targets)+row("iocs",L.iocs)+row("recommendation",L.recommendation)+`</div>`;
-    ll+=`</div>`;
-    if(L._model)ll+=`<div style="font-size:.68rem;color:var(--dim);margin-top:.3rem">generated by ${esc(L._model)}</div>`}
-  let out=`<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem 1rem;align-items:start">`;
+  else ll=kvg([["summary",L.summary?esc(L.summary):""],["behavior",L.behavior?esc(L.behavior):""]])+(L._model?`<div style="font-size:.68rem;color:var(--dim);margin-top:.35rem">via ${esc(L._model)}</div>`:"");
+  let out=`<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem 1.8rem;align-items:start">`;
   out+=risk;
-  out+=dsec_box("source "+esc(src.ip||""),s);
-  out+=dsec_box("loader",lod);
-  if((d.c2||[]).length)out+=dsec_box("c2 infrastructure",c2);
+  out+=dsec_box("source "+esc(src.ip||""),srcg);
+  out+=dsec_box("loader",lodg);
+  if((d.c2||[]).length)out+=dsec_box("c2 infrastructure",c2g);
   if((d.related_exploits||[]).length)out+=dsec_box("related exploits ("+d.related_exploits.length+")",rel);
   out+=dsec_box("malware analysis",ll,true);
   out+=`</div>`;

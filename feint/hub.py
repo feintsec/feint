@@ -836,6 +836,44 @@ def toolcall_analytics():
     }
 
 
+def _loaders_payload():
+    shown = LOADERS[-60:][::-1]
+    ips = {l.get("ip") for l in shown}
+    ports_by, exn, inn = {}, {}, {}
+    for e in DECOY_HITS:
+        ip = e.get("ip")
+        if ip in ips and isinstance(e.get("port"), int):
+            ports_by.setdefault(ip, set()).add(e["port"])
+    for e in INTRUSIONS:
+        ip = e.get("ip")
+        if ip in ips:
+            inn[ip] = inn.get(ip, 0) + 1
+            if isinstance(e.get("port"), int):
+                ports_by.setdefault(ip, set()).add(e["port"])
+    for e in EXPLOITS:
+        ip = e.get("ip")
+        if ip in ips:
+            exn[ip] = exn.get(ip, 0) + e.get("n", 1)
+    for ip in ips:
+        sc = SCAN.get(ip, {})
+        if isinstance(sc.get("dports"), set):
+            ports_by.setdefault(ip, set()).update(p for p in sc["dports"] if isinstance(p, int))
+        sp = (SESSIONS.get(ip, {}) or {}).get("ports")
+        if isinstance(sp, set):
+            ports_by.setdefault(ip, set()).update(p for p in sp if isinstance(p, int))
+    out = []
+    for l in shown:
+        ip = l.get("ip")
+        sigs = set((SESSIONS.get(ip, {}) or {}).get("sig") or set())
+        r = _risk_score(l.get("payloads") or [], l.get("hosts") or [], l.get("cmd", ""),
+                        ports_by.get(ip, set()), exn.get(ip, 0), inn.get(ip, 0), l.get("n", 1), sigs)
+        d = dict(l)
+        d["risk"] = r["score"]
+        d["risk_level"] = r["level"]
+        out.append(d)
+    return out
+
+
 def snapshot(include_recent=False):
     with LOCK:
         live = [s for s in SESSIONS.values() if s["status"] == "live"]
@@ -939,7 +977,7 @@ def snapshot(include_recent=False):
                "portstat": [{"port": p, "c": c} for p, c in topports],
                "ssh_total": dict(SSH_TOTAL), "toolcalls": toolcall_analytics(),
                "decoy_feed": DECOY_HITS[-80:][::-1], "xcanary": XCANARY[-80:][::-1],
-               "loaders": LOADERS[-60:][::-1],
+               "loaders": _loaders_payload(),
                "c2": [{"l": h, "v": c} for h, c in sorted(C2_HOSTS.items(), key=lambda x: -x[1])][:12],
                "intrusions": INTRUSIONS[-80:][::-1], "netflow": NETFLOW[-80:][::-1],
                "decoy_svc": [{"l": k, "v": v} for k, v in sorted(dsvc.items(), key=lambda x: -x[1])],
@@ -1497,15 +1535,11 @@ def llm_available():
 
 
 MALWARE_SYS = (
-    "You are a senior malware and threat-intel analyst. You are given a loader/dropper command line "
-    "captured by a honeypot and NEVER executed, plus its extracted payload names and C2 hosts. "
-    "Produce a technical, defensive analysis. Respond with ONLY a single JSON object, no prose around it, "
-    "with these string keys: family (best-guess malware family/campaign or 'unknown'), "
-    "summary (2-3 sentence technical overview), behavior (what the command does, concrete steps, "
-    "semicolon-separated), effects (impact on an infected host), persistence (mechanism or 'none observed'), "
-    "targets (likely target devices/arch), iocs (notable indicators beyond the obvious), "
-    "recommendation (one concrete defender action). Be specific and technical, no hedging, no disclaimers. "
-    "This is analysis of already-captured data for defense."
+    "You are a senior malware analyst. You are given a loader/dropper command line captured by a honeypot "
+    "and NEVER executed, plus its extracted payload names and C2 hosts. Respond with ONLY a single JSON object, "
+    "no prose around it, with exactly two string keys: summary (2-3 sentence technical overview of what this is "
+    "and what it does) and behavior (the concrete steps the command performs, semicolon-separated). "
+    "Be specific and technical, no hedging, no disclaimers. This is defensive analysis of already-captured data."
 )
 
 
@@ -1535,7 +1569,7 @@ def llm_malware_analysis(payloads, hosts, cmd):
     user = ("Loader command:\n%s\n\nExtracted payloads: %s\nExtracted C2 hosts: %s" %
             (cmd or "(none)", ", ".join(payloads) or "(none)", ", ".join(hosts) or "(none)"))
     try:
-        raw = _llm_raw(MALWARE_SYS, user, 700)
+        raw = _llm_raw(MALWARE_SYS, user, 450)
         llm_log(mode="local", svc="malware-intel", ok=True, chars=len(raw))
     except Exception as e:
         llm_log(mode="local", svc="malware-intel", ok=False, err=str(e)[:160])
