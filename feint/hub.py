@@ -1465,7 +1465,7 @@ def _llm_openai(svc, hist):
     if _LLM_CLIENT is None:
         _LLM_CLIENT = OpenAI(timeout=30, max_retries=1)
     msgs = [{"role": "developer", "content": LLM_SYS[llm_prompt_key(svc)]}] + hist[-16:]
-    r = _LLM_CLIENT.responses.create(model=LLM_MODEL, input=msgs, reasoning={"effort": "low"},
+    r = _LLM_CLIENT.responses.create(model=LLM_MODEL, input=msgs, reasoning={"effort": "minimal"},
                                      max_output_tokens=400, store=False)
     global LLM_TOK_IN, LLM_TOK_OUT
     u = getattr(r, "usage", None)
@@ -2045,12 +2045,6 @@ def harvest_exploit_intel(ip, cls, blob, ips, node=""):
     intel = detect_loader(blob) if blob else None
     if intel and (intel.get("payloads") or intel.get("hosts")):
         record_loader(ip, 0, "http", intel, node=node)
-        return
-    real = [h for h in (ips or []) if h and "%" not in h and not h.startswith(("0.", "127."))]
-    if real:
-        tag = "reverse-shell" if cls == "reverse-shell" else "cmd-injection"
-        record_loader(ip, 0, "http", {"hosts": real, "urls": [], "payloads": [tag],
-                                      "cmd": (blob or "")[:400]}, node=node)
 
 
 def record_exploit(ip, cls, blob, path, hn, ua):
@@ -3692,9 +3686,12 @@ def reconcile_feeds():
             return float(x.get("ts", 0) or 0)
         except Exception:
             return 0.0
+    synth = (["reverse-shell"], ["cmd-injection"])
     idx = {}
     newL = []
     for e in LOADERS:
+        if e.get("payloads") in synth:
+            continue
         k = (e.get("ip"), e.get("cmd"))
         if k in idx:
             idx[k]["n"] = idx[k].get("n", 1) + e.get("n", 1)
@@ -3741,23 +3738,12 @@ def reconcile_feeds():
                   "payloads": intel["payloads"], "cmd": intel["cmd"], "n": e.get("n", 1)}
             LOADERS.append(nv)
             idx[lk] = nv
-            for h in (hs or ([e.get("ip")] if e.get("ip") else [])):
-                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
-        else:
-            real = [h for h in (e.get("ips") or []) if h and "%" not in h and not h.startswith(("0.", "127."))]
-            if not real:
-                continue
-            lk = (e.get("ip"), cmd[:400])
-            if lk in idx:
-                continue
-            tag = "reverse-shell" if cls == "reverse-shell" else "cmd-injection"
-            nv = {"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""), "ip": e.get("ip"),
-                  "port": 0, "svc": "http", "node": e.get("node", ""), "hosts": real, "urls": [],
-                  "payloads": [tag], "cmd": cmd[:400], "n": e.get("n", 1)}
-            LOADERS.append(nv)
-            idx[lk] = nv
-            for h in real:
-                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
+    C2_HOSTS.clear()
+    for e in LOADERS:
+        hs = e.get("hosts") or []
+        for h in (hs or ([e.get("ip")] if e.get("ip") else [])):
+            if h and "%" not in h:
+                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + e.get("n", 1)
 
 
 def load_state():
@@ -3885,15 +3871,6 @@ def hydrate():
                           "hosts": hs, "urls": intel["urls"], "payloads": intel["payloads"], "cmd": intel["cmd"]})
             for h in (hs or ([e.get("ip")] if e.get("ip") else [])):
                 C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
-        else:
-            real = [h for h in eips if h and "%" not in h and not h.startswith(("0.", "127."))]
-            if real:
-                tag = "reverse-shell" if cls == "reverse-shell" else "cmd-injection"
-                _hadd_loader({"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""),
-                              "ip": e.get("ip"), "port": 0, "svc": "http", "node": e.get("node", ""),
-                              "hosts": real, "urls": [], "payloads": [tag], "cmd": cmd[:400]})
-                for h in real:
-                    C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
     for e in sorted(buckets["toolcall"][-200:], key=tsnum):
         TOOLCALLS.append(e)
     global DECOY_COUNT, ALERT_COUNT, LOADER_COUNT, EXPLOIT_COUNT, XREUSE_COUNT, TOOL_CALLS
