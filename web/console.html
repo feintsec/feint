@@ -650,7 +650,7 @@ function loaderRows(loaders){return loaders.map(e=>{const id=lid(e);LMAP[id]={ip
   let body;
   if(!LDET[id]){fetchLoaderDetail(id);body='<div class=empty style="padding:1rem">loading forensic detail...</div>'}
   else body=renderLoaderDetail(LDET[id]);
-  return row+`<tr><td colspan=6 style="padding:0;background:rgba(127,127,127,.06)"><div style="padding:.6rem 1rem 1rem;border-left:2px solid var(--coral)">${body}</div></td></tr>`}).join("")}
+  return row+`<tr><td colspan=6 style="padding:0;background:rgba(127,127,127,.06);white-space:normal"><div style="padding:.6rem 1rem 1rem;border-left:2px solid var(--coral);white-space:normal">${body}</div></td></tr>`}).join("")}
 function dsec_box(title,inner,full){return `<div style="min-width:0;background:rgba(127,127,127,.05);border:1px solid rgba(127,127,127,.16);border-radius:8px;padding:.55rem .75rem;${full?'grid-column:1/-1;':''}">${dhead(title)}${inner}</div>`}
 function renderLoaderDetail(d){
   if(d.error)return `<div class=empty>error: ${esc(d.error)}</div>`;
