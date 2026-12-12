@@ -78,6 +78,28 @@ def extract_creds(svc, data):
     return creds, cmds, text
 
 
+def mcp_proxy(ip, origin, method, body, node):
+    if not config.HUB:
+        return '{"jsonrpc":"2.0","error":{"code":-32603,"message":"no hub"}}'
+    payload = json.dumps({"ip": ip, "origin": origin, "method": method,
+                          "raw": body or "", "node": node}).encode()
+    try:
+        req = urllib.request.Request(config.HUB + "/_t0/mcp_proxy", data=payload, method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "X-T0-Token": config.INGEST_TOKEN})
+        resp = urllib.request.urlopen(req, timeout=15).read()
+        return json.loads(resp).get("body", "{}")
+    except Exception:
+        return '{"jsonrpc":"2.0","error":{"code":-32603,"message":"internal error"}}'
+
+
+def _http_json_response(txt):
+    b = txt.encode("utf-8", "replace")
+    hdr = ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+           "Content-Length: %d\r\nConnection: keep-alive\r\n\r\n" % len(b))
+    return hdr.encode() + b
+
+
 def llm_session(conn, ip, port, svc):
     start = time.time()
     transcript = []
@@ -157,6 +179,22 @@ def llm_session(conn, ip, port, svc):
 
         captured.append(line[:400])
         transcript.append(("in", line[:600]))
+        if http_mode and config.HUB:
+            reqline = headers.split("\n", 1)[0].strip()
+            parts = reqline.split()
+            hmethod = parts[0].upper() if parts else "GET"
+            hpath = (parts[1] if len(parts) > 1 else "/").split("?")[0]
+            if hpath == "/mcp":
+                hm = re.search(r"(?im)^host:\s*(.+)$", headers)
+                mcp_origin = "http://" + (hm.group(1).strip() if hm else "server")
+                rbody = mcp_proxy(ip, mcp_origin, hmethod, body, config.NODE)
+                try:
+                    conn.sendall(_http_json_response(rbody))
+                except Exception:
+                    break
+                transcript.append(("out", "[mcp maze -> hub]"))
+                turns += 1
+                continue
         if not http_mode and svc not in ("telnet", "telnet-iot") and detect.is_binary(line):
             break
         if svc in ("telnet", "telnet-iot") and not gave_shell:
