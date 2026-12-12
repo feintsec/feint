@@ -1314,6 +1314,7 @@ def ingest_events(node, events):
                     if len(EXPLOITS) > 300:
                         del EXPLOITS[:100]
                     s = get_session(ip); s["sig"].add("intrusion"); s["node"] = node
+                harvest_exploit_intel(ip, d.get("cls", ""), d.get("cmd", ""), d.get("ips") or [], node=node)
                 broadcast({"type": "exploit", "d": d})
             elif t == "netstat":
                 d["node"] = node
@@ -2028,6 +2029,20 @@ def fake_exploit_response(cls, blob):
     return "text/plain", b"OK\n"
 
 
+def harvest_exploit_intel(ip, cls, blob, ips, node=""):
+    if cls not in ("command-injection", "reverse-shell"):
+        return
+    intel = detect_loader(blob) if blob else None
+    if intel and (intel.get("payloads") or intel.get("hosts")):
+        record_loader(ip, 0, "http", intel, node=node)
+        return
+    real = [h for h in (ips or []) if h and "%" not in h and not h.startswith(("0.", "127."))]
+    if real:
+        with LOCK:
+            for h in real:
+                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
+
+
 def record_exploit(ip, cls, blob, path, hn, ua):
     global EXPLOIT_COUNT
     ips = list(dict.fromkeys(IP_RE.findall(blob)))[:10]
@@ -2056,6 +2071,7 @@ def record_exploit(ip, cls, blob, path, hn, ua):
               "config_version": config_version()})
     broadcast({"type": "req", "d": req})
     broadcast({"type": "exploit", "d": evt})
+    harvest_exploit_intel(ip, cls, blob, ips)
     if AUTOQ.get("enabled") and AUTOQ.get("on_exploit"):
         apply_action(AUTOQ["action"], ip=ip)
 
