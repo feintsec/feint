@@ -1192,7 +1192,7 @@ def record_loader(ip, port, svc, intel, node=""):
           "node": node, "hosts": hosts, "urls": urls, "payloads": payloads, "cmd": intel.get("cmd", ""), "n": 1}
     with LOCK:
         dup = None
-        for x in LOADERS[-80:]:
+        for x in LOADERS:
             if x.get("ip") == ev["ip"] and x.get("cmd") == ev["cmd"]:
                 dup = x
                 break
@@ -2063,7 +2063,7 @@ def record_exploit(ip, cls, blob, path, hn, ua):
     with LOCK:
         EXPLOIT_COUNT += 1
         dup = None
-        for x in EXPLOITS[-80:]:
+        for x in EXPLOITS:
             if x.get("ip") == ip and x.get("cmd") == cmd:
                 dup = x
                 break
@@ -3686,6 +3686,80 @@ def save_state():
         print("state save failed: %s" % str(e)[:120])
 
 
+def reconcile_feeds():
+    def _ts(x):
+        try:
+            return float(x.get("ts", 0) or 0)
+        except Exception:
+            return 0.0
+    idx = {}
+    newL = []
+    for e in LOADERS:
+        k = (e.get("ip"), e.get("cmd"))
+        if k in idx:
+            idx[k]["n"] = idx[k].get("n", 1) + e.get("n", 1)
+            if _ts(e) >= _ts(idx[k]):
+                idx[k]["t"] = e.get("t", idx[k].get("t"))
+                idx[k]["ts"] = e.get("ts", idx[k].get("ts"))
+        else:
+            e.setdefault("n", 1)
+            idx[k] = e
+            newL.append(e)
+    LOADERS[:] = newL
+    eidx = {}
+    newE = []
+    for e in EXPLOITS:
+        cls = e.get("cls") or e.get("exploit_class") or ""
+        cmd = e.get("cmd") or e.get("command") or ""
+        e.setdefault("cls", cls)
+        e.setdefault("cmd", cmd)
+        if not e.get("ips"):
+            e["ips"] = e.get("ioc_ips") or []
+        if not e.get("urls"):
+            e["urls"] = e.get("ioc_urls") or []
+        k = (e.get("ip"), cmd)
+        if k in eidx:
+            eidx[k]["n"] = eidx[k].get("n", 1) + e.get("n", 1)
+        else:
+            e.setdefault("n", 1)
+            eidx[k] = e
+            newE.append(e)
+    EXPLOITS[:] = newE
+    for e in newE:
+        cls = e.get("cls")
+        cmd = e.get("cmd")
+        if cls not in ("command-injection", "reverse-shell"):
+            continue
+        intel = detect_loader(cmd) if cmd else None
+        if intel and (intel.get("payloads") or intel.get("hosts")):
+            lk = (e.get("ip"), intel["cmd"])
+            if lk in idx:
+                continue
+            hs = intel["hosts"]
+            nv = {"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""), "ip": e.get("ip"),
+                  "port": 0, "svc": "http", "node": e.get("node", ""), "hosts": hs, "urls": intel["urls"],
+                  "payloads": intel["payloads"], "cmd": intel["cmd"], "n": e.get("n", 1)}
+            LOADERS.append(nv)
+            idx[lk] = nv
+            for h in (hs or ([e.get("ip")] if e.get("ip") else [])):
+                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
+        else:
+            real = [h for h in (e.get("ips") or []) if h and "%" not in h and not h.startswith(("0.", "127."))]
+            if not real:
+                continue
+            lk = (e.get("ip"), cmd[:400])
+            if lk in idx:
+                continue
+            tag = "reverse-shell" if cls == "reverse-shell" else "cmd-injection"
+            nv = {"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""), "ip": e.get("ip"),
+                  "port": 0, "svc": "http", "node": e.get("node", ""), "hosts": real, "urls": [],
+                  "payloads": [tag], "cmd": cmd[:400], "n": e.get("n", 1)}
+            LOADERS.append(nv)
+            idx[lk] = nv
+            for h in real:
+                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
+
+
 def load_state():
     if HUB:
         return False
@@ -3719,6 +3793,7 @@ def load_state():
             for key in ("dports", "dsts"):
                 if isinstance(sc.get(key), list):
                     sc[key] = set(sc[key])
+    reconcile_feeds()
     print("restored state: sessions=%d exploits=%d toolcalls=%d decoys=%d loaders=%d intrusions=%d" % (
         len(SESSIONS), len(EXPLOITS), len(TOOLCALLS), len(DECOY_HITS), len(LOADERS), len(INTRUSIONS)))
     return True
@@ -3828,6 +3903,7 @@ def hydrate():
     EXPLOIT_COUNT = len(buckets["exploit"])
     XREUSE_COUNT = len(buckets["canary"])
     TOOL_CALLS = len(buckets["toolcall"])
+    reconcile_feeds()
     print("hydrated feeds from log: decoys=%d intrusions=%d loaders=%d canary=%d exploits=%d toolcalls=%d" % (
         len(DECOY_HITS), len(INTRUSIONS), len(LOADERS), len(XCANARY), len(EXPLOITS), len(TOOLCALLS)))
 
