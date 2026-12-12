@@ -1189,11 +1189,21 @@ def record_loader(ip, port, svc, intel, node=""):
         enrich(s, ip)
         evaluate_autoq(s)
     ev = {"t": time.strftime("%H:%M:%S"), "ts": now, "sid": sid, "ip": ip, "port": port, "svc": svc,
-          "node": node, "hosts": hosts, "urls": urls, "payloads": payloads, "cmd": intel.get("cmd", "")}
+          "node": node, "hosts": hosts, "urls": urls, "payloads": payloads, "cmd": intel.get("cmd", ""), "n": 1}
     with LOCK:
-        LOADERS.append(ev)
-        if len(LOADERS) > 300:
-            del LOADERS[:100]
+        dup = None
+        for x in LOADERS[-80:]:
+            if x.get("ip") == ev["ip"] and x.get("cmd") == ev["cmd"]:
+                dup = x
+                break
+        if dup:
+            dup["n"] = dup.get("n", 1) + 1
+            dup["t"] = ev["t"]
+            dup["ts"] = ev["ts"]
+        else:
+            LOADERS.append(ev)
+            if len(LOADERS) > 300:
+                del LOADERS[:100]
     log_line({**ev, "kind": "loader", "session_id": sid,
               "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "config_version": config_version()})
     broadcast({"type": "loader", "d": ev})
@@ -2038,9 +2048,9 @@ def harvest_exploit_intel(ip, cls, blob, ips, node=""):
         return
     real = [h for h in (ips or []) if h and "%" not in h and not h.startswith(("0.", "127."))]
     if real:
-        with LOCK:
-            for h in real:
-                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
+        tag = "reverse-shell" if cls == "reverse-shell" else "cmd-injection"
+        record_loader(ip, 0, "http", {"hosts": real, "urls": [], "payloads": [tag],
+                                      "cmd": (blob or "")[:400]}, node=node)
 
 
 def record_exploit(ip, cls, blob, path, hn, ua):
@@ -2049,12 +2059,22 @@ def record_exploit(ip, cls, blob, path, hn, ua):
     urls = list(dict.fromkeys(URL_RE.findall(blob)))[:10]
     cmd = blob.strip()[:400]
     evt = {"t": time.strftime("%H:%M:%S"), "ts": time.time(), "ip": ip, "cls": cls,
-           "path": path[:120], "cmd": cmd, "ips": ips, "urls": urls}
+           "path": path[:120], "cmd": cmd, "ips": ips, "urls": urls, "n": 1}
     with LOCK:
         EXPLOIT_COUNT += 1
-        EXPLOITS.append(evt)
-        if len(EXPLOITS) > 300:
-            del EXPLOITS[:100]
+        dup = None
+        for x in EXPLOITS[-80:]:
+            if x.get("ip") == ip and x.get("cmd") == cmd:
+                dup = x
+                break
+        if dup:
+            dup["n"] = dup.get("n", 1) + 1
+            dup["t"] = evt["t"]
+            dup["ts"] = evt["ts"]
+        else:
+            EXPLOITS.append(evt)
+            if len(EXPLOITS) > 300:
+                del EXPLOITS[:100]
         s = get_session(ip)
         s["sig"].add("exploit:" + cls)
         for x in ips:
@@ -3042,6 +3062,25 @@ class H(BaseHTTPRequestHandler):
                                            "services": LLM_CFG["services"],
                                            "drops": sorted(DROP_LIST),
                                            "update": do_update}})
+        if u.path == "/_t0/mcp_proxy":
+            tok = self.headers.get("X-T0-Token", "") or (q.get("k", [""])[0])
+            if not INGEST_TOKEN or tok != INGEST_TOKEN:
+                self.send_response(403); self.end_headers(); return
+            n = int(self.headers.get("Content-Length", 0))
+            try:
+                data = json.loads(self.rfile.read(n) or b"{}")
+            except Exception:
+                return self.send_json({"body": "{}"})
+            cip = str(data.get("ip", ""))[:45] or self.client_address[0]
+            porigin = str(data.get("origin", ""))[:120] or ("http://" + self.headers.get("Host", "server"))
+            pmethod = str(data.get("method", "POST")).upper()
+            raw = data.get("raw", "") or ""
+            if pmethod == "GET":
+                body = mcp_descriptor(porigin)
+            else:
+                body, _tool = mcp_rpc(porigin, raw, 1, cip)
+            txt = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body)
+            return self.send_json({"body": txt})
         if u.path == "/_t0/llm":
             tok = self.headers.get("X-T0-Token", "") or (q.get("k", [""])[0])
             if not INGEST_TOKEN or tok != INGEST_TOKEN:
@@ -3717,8 +3756,22 @@ def hydrate():
         DECOY_HITS.append(e)
     for e in buckets["intrusion"][-400:]:
         INTRUSIONS.append(e)
+    loader_index = {}
+
+    def _hadd_loader(ev2):
+        key = (ev2.get("ip"), ev2.get("cmd"))
+        ex = loader_index.get(key)
+        if ex:
+            ex["n"] = ex.get("n", 1) + 1
+            ex["t"] = ev2.get("t") or ex.get("t")
+            ex["ts"] = ev2.get("ts") or ex.get("ts")
+            return
+        ev2.setdefault("n", 1)
+        LOADERS.append(ev2)
+        loader_index[key] = ev2
+
     for e in buckets["loader"][-300:]:
-        LOADERS.append(e)
+        _hadd_loader(e)
         hs = e.get("hosts") or []
         if hs:
             for h in hs:
@@ -3727,7 +3780,7 @@ def hydrate():
             C2_HOSTS[e["ip"]] = C2_HOSTS.get(e["ip"], 0) + 1
     for e in buckets["canary"][-200:]:
         XCANARY.append(e)
-    loader_seen = set((l.get("ip"), l.get("cmd")) for l in LOADERS)
+    exploit_index = {}
     for e in buckets["exploit"][-200:]:
         cls = e.get("cls") or e.get("exploit_class") or ""
         cmd = e.get("cmd") or e.get("command") or ""
@@ -3737,24 +3790,34 @@ def hydrate():
         e.setdefault("cmd", cmd)
         e.setdefault("ips", eips)
         e.setdefault("urls", eurls)
-        EXPLOITS.append(e)
+        ekey = (e.get("ip"), cmd)
+        ex = exploit_index.get(ekey)
+        if ex:
+            ex["n"] = ex.get("n", 1) + 1
+            ex["t"] = e.get("t") or ex.get("t")
+            ex["ts"] = e.get("ts") or ex.get("ts")
+        else:
+            e.setdefault("n", 1)
+            EXPLOITS.append(e)
+            exploit_index[ekey] = e
         if cls not in ("command-injection", "reverse-shell"):
             continue
         intel = detect_loader(cmd) if cmd else None
         if intel and (intel.get("payloads") or intel.get("hosts")):
-            key = (e.get("ip"), intel["cmd"])
-            if key in loader_seen:
-                continue
-            loader_seen.add(key)
             hs = intel["hosts"]
-            LOADERS.append({"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""),
-                            "ip": e.get("ip"), "port": 0, "svc": "http", "node": e.get("node", ""),
-                            "hosts": hs, "urls": intel["urls"], "payloads": intel["payloads"], "cmd": intel["cmd"]})
+            _hadd_loader({"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""),
+                          "ip": e.get("ip"), "port": 0, "svc": "http", "node": e.get("node", ""),
+                          "hosts": hs, "urls": intel["urls"], "payloads": intel["payloads"], "cmd": intel["cmd"]})
             for h in (hs or ([e.get("ip")] if e.get("ip") else [])):
                 C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
         else:
-            for h in eips:
-                if h and "%" not in h and not h.startswith(("0.", "127.")):
+            real = [h for h in eips if h and "%" not in h and not h.startswith(("0.", "127."))]
+            if real:
+                tag = "reverse-shell" if cls == "reverse-shell" else "cmd-injection"
+                _hadd_loader({"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""),
+                              "ip": e.get("ip"), "port": 0, "svc": "http", "node": e.get("node", ""),
+                              "hosts": real, "urls": [], "payloads": [tag], "cmd": cmd[:400]})
+                for h in real:
                     C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
     for e in sorted(buckets["toolcall"][-200:], key=tsnum):
         TOOLCALLS.append(e)
