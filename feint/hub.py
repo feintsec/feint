@@ -3727,8 +3727,35 @@ def hydrate():
             C2_HOSTS[e["ip"]] = C2_HOSTS.get(e["ip"], 0) + 1
     for e in buckets["canary"][-200:]:
         XCANARY.append(e)
+    loader_seen = set((l.get("ip"), l.get("cmd")) for l in LOADERS)
     for e in buckets["exploit"][-200:]:
+        cls = e.get("cls") or e.get("exploit_class") or ""
+        cmd = e.get("cmd") or e.get("command") or ""
+        eips = e.get("ips") or e.get("ioc_ips") or []
+        eurls = e.get("urls") or e.get("ioc_urls") or []
+        e.setdefault("cls", cls)
+        e.setdefault("cmd", cmd)
+        e.setdefault("ips", eips)
+        e.setdefault("urls", eurls)
         EXPLOITS.append(e)
+        if cls not in ("command-injection", "reverse-shell"):
+            continue
+        intel = detect_loader(cmd) if cmd else None
+        if intel and (intel.get("payloads") or intel.get("hosts")):
+            key = (e.get("ip"), intel["cmd"])
+            if key in loader_seen:
+                continue
+            loader_seen.add(key)
+            hs = intel["hosts"]
+            LOADERS.append({"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""),
+                            "ip": e.get("ip"), "port": 0, "svc": "http", "node": e.get("node", ""),
+                            "hosts": hs, "urls": intel["urls"], "payloads": intel["payloads"], "cmd": intel["cmd"]})
+            for h in (hs or ([e.get("ip")] if e.get("ip") else [])):
+                C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
+        else:
+            for h in eips:
+                if h and "%" not in h and not h.startswith(("0.", "127.")):
+                    C2_HOSTS[h] = C2_HOSTS.get(h, 0) + 1
     for e in sorted(buckets["toolcall"][-200:], key=tsnum):
         TOOLCALLS.append(e)
     global DECOY_COUNT, ALERT_COUNT, LOADER_COUNT, EXPLOIT_COUNT, XREUSE_COUNT, TOOL_CALLS
