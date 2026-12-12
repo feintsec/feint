@@ -2267,7 +2267,7 @@ def harvest_exploit_intel(ip, cls, blob, ips, node=""):
     if cls not in ("command-injection", "reverse-shell"):
         return
     intel = detect_loader(blob) if blob else None
-    if intel and (intel.get("payloads") or intel.get("hosts")):
+    if intel and intel.get("payloads"):
         record_loader(ip, 0, "http", intel, node=node)
 
 
@@ -3934,6 +3934,8 @@ def reconcile_feeds():
     for e in LOADERS:
         if e.get("payloads") in synth:
             continue
+        if e.get("svc") == "http" and not (e.get("payloads")):
+            continue
         k = (e.get("ip"), e.get("cmd"))
         if k in idx:
             idx[k]["n"] = idx[k].get("n", 1) + e.get("n", 1)
@@ -3970,7 +3972,7 @@ def reconcile_feeds():
         if cls not in ("command-injection", "reverse-shell"):
             continue
         intel = detect_loader(cmd) if cmd else None
-        if intel and (intel.get("payloads") or intel.get("hosts")):
+        if intel and intel.get("payloads"):
             lk = (e.get("ip"), intel["cmd"])
             if lk in idx:
                 continue
@@ -4106,7 +4108,7 @@ def hydrate():
         if cls not in ("command-injection", "reverse-shell"):
             continue
         intel = detect_loader(cmd) if cmd else None
-        if intel and (intel.get("payloads") or intel.get("hosts")):
+        if intel and intel.get("payloads"):
             hs = intel["hosts"]
             _hadd_loader({"t": e.get("t", ""), "ts": e.get("ts", 0), "sid": e.get("sid", ""),
                           "ip": e.get("ip"), "port": 0, "svc": "http", "node": e.get("node", ""),

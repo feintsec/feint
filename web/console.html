@@ -644,16 +644,16 @@ function fetchLoaderDetail(id){if(LFETCH.has(id))return;const m=LMAP[id];if(!m)r
 function fts(t){if(!t)return"-";try{return new Date(t*1000).toISOString().replace("T"," ").replace(/\..+/,"")+"Z"}catch(e){return"-"}}
 function dsec(s){s=s||0;if(s<60)return s+"s";if(s<3600)return Math.floor(s/60)+"m "+(s%60)+"s";if(s<86400)return Math.floor(s/3600)+"h "+Math.floor((s%3600)/60)+"m";return Math.floor(s/86400)+"d "+Math.floor((s%86400)/3600)+"h"}
 function kvr(k,v){return `<div style="display:flex;gap:.6rem;margin:.12rem 0;font-size:.8rem"><span style="color:var(--dim);min-width:140px;max-width:140px;flex-shrink:0">${k}</span><span style="color:var(--ink);flex:1;min-width:0;overflow-wrap:anywhere;word-break:break-word">${v}</span></div>`}
-function dhead(t){return `<div style="font-weight:700;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:0 0 .4rem;padding-bottom:.3rem;border-bottom:1px solid rgba(127,127,127,.22)">${t}</div>`}
+function dhead(t){return `<div style="font-weight:700;font-size:.75rem;letter-spacing:.07em;text-transform:uppercase;color:var(--soft);margin:0 0 .5rem;padding-bottom:.35rem;border-bottom:1px solid rgba(127,127,127,.25)">${t}</div>`}
 function loaderRows(loaders){return loaders.map(e=>{const id=lid(e);LMAP[id]={ip:e.ip,cmd:e.cmd};const open=LEXP.has(id);
   const row=`<tr onclick="toggleLoader('${id}')" style="cursor:pointer"><td style="color:var(--dim);white-space:nowrap">${open?"▾":"▸"} ${esc(e.t)}</td><td class=ipc>${esc(e.ip)}${e.n>1?` <span class=m>×${e.n}</span>`:""}</td><td>${ntag(e.node)}</td><td style="font-weight:700;color:${rcol(e.risk_level)}">${e.risk!=null?e.risk:"-"}</td><td class=mono style="color:var(--coral)">${(e.hosts||[]).map(esc).join(", ")||"?"}</td><td class=mono style="color:var(--amber);max-width:200px;overflow:hidden;text-overflow:ellipsis">${(e.payloads||[]).map(esc).join(" ")}</td><td class=mono style="color:var(--mute);max-width:340px;overflow:hidden;text-overflow:ellipsis" title="${esc(e.cmd||"")}">${esc(e.cmd||"")}</td></tr>`;
   if(!open)return row;
   let body;
   if(!LDET[id]){fetchLoaderDetail(id);body='<div class=empty style="padding:1rem">loading forensic detail...</div>'}
   else body=renderLoaderDetail(LDET[id]);
-  return row+`<tr class=ndet><td colspan=7 style="padding:0;white-space:normal"><div style="padding:.7rem 1rem 1.1rem;border-left:2px solid ${rcol((LDET[id]&&LDET[id].risk||{}).level)};white-space:normal">${body}</div></td></tr>`}).join("")}
+  return row+`<tr class=ndet><td colspan=7 style="padding:0;white-space:normal"><div style="padding:.9rem 1.2rem 1.3rem;border-left:3px solid ${rcol((LDET[id]&&LDET[id].risk||{}).level)};white-space:normal">${body}</div></td></tr>`}).join("")}
 function rcol(l){return {critical:"var(--coral)",high:"var(--coral)",elevated:"var(--amber)",moderate:"var(--amber)",low:"var(--teal)"}[l]||"var(--mute)"}
-function kvg(rows){const c=rows.filter(r=>r[1]!=null&&r[1]!=="").map(r=>`<div style="color:var(--dim);font-size:.77rem">${r[0]}</div><div style="color:var(--ink);font-size:.8rem;min-width:0;overflow-wrap:anywhere">${r[1]}</div>`).join("");return `<div style="display:grid;grid-template-columns:max-content 1fr;gap:.22rem .8rem;align-items:start">${c}</div>`}
+function kvg(rows){const c=rows.filter(r=>r[1]!=null&&r[1]!=="").map(r=>`<div style="color:var(--mute);font-size:.8rem;padding-top:.02rem">${r[0]}</div><div style="color:var(--ink);font-size:.84rem;line-height:1.5;min-width:0;overflow-wrap:anywhere">${r[1]}</div>`).join("");return `<div style="display:grid;grid-template-columns:max-content 1fr;gap:.4rem .9rem;align-items:start">${c}</div>`}
 function dsec_box(title,inner,full){return `<div style="min-width:0;${full?'grid-column:1/-1;':''}">${dhead(title)}${inner}</div>`}
 function renderLoaderDetail(d){
   if(d.error)return `<div class=empty>error: ${esc(d.error)}</div>`;
@@ -682,9 +682,10 @@ function renderLoaderDetail(d){
   let rel="";
   (d.related_exploits||[]).forEach(x=>{rel+=`<div style="font-size:.78rem;margin:.12rem 0"><span class="tag hot">${esc(x.cls||"")}</span>${x.n>1?` ×${x.n}`:""} <span class=mono style="color:var(--mute)">${esc(x.cmd||"")}</span></div>`});
   let ll="";const L=d.llm||{};
-  if(L.enabled===false)ll=`<div style="color:var(--amber);font-size:.8rem">LLM is off or has no OPENAI_API_KEY. enable it for the malware summary and behavior.</div>`;
+  const afld=(k,v)=>v?`<div><div style="font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:var(--soft);margin-bottom:.2rem">${k}</div><div style="font-size:.84rem;color:var(--ink);line-height:1.55;overflow-wrap:anywhere">${esc(v)}</div></div>`:"";
+  if(L.enabled===false)ll=`<div style="color:var(--amber);font-size:.82rem">LLM is off or has no OPENAI_API_KEY. enable it for the malware summary and behavior.</div>`;
   else if(L.error)ll=`<div class=empty style="text-align:left">analysis unavailable: ${esc(L.error)}</div>`;
-  else ll=kvg([["summary",L.summary?esc(L.summary):""],["behavior",L.behavior?esc(L.behavior):""]])+(L._model?`<div style="font-size:.68rem;color:var(--dim);margin-top:.35rem">via ${esc(L._model)}</div>`:"");
+  else ll=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem 1.8rem;align-items:start">${afld("summary",L.summary)}${afld("behavior",L.behavior)}</div>`+(L._model?`<div style="font-size:.68rem;color:var(--dim);margin-top:.5rem">via ${esc(L._model)}</div>`:"");
   let out=`<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem 1.8rem;align-items:start">`;
   out+=risk;
   out+=dsec_box("source "+esc(src.ip||""),srcg);
